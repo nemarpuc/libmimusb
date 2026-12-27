@@ -385,22 +385,10 @@ mimusb_result read_commit_timeouts(const mimusb_commit_timeouts* timeouts,
 
 void reset_endpoint_counts(mimusb_device* device) {
     {
-        // nodes_mutex is held for the whole walk, and taken before endpoint_mutex: the reader
-        // thread calls this, and a Node is deleted only after unpublish_node took nodes_mutex, so
-        // no Node walked here can go away under it.
-        std::lock_guard<std::mutex> nodes(device->nodes_mutex);
         std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-        for (mimusb_node* node : device->slots) {
-            if (node == nullptr || node->closed)
-                continue;
-            for (EndpointRuntime& ep : node->in_endpoints) {
-                ep.outstanding = 0U;
-                ++ep.epoch;
-            }
-        }
-        for (EndpointRuntime& ep : device->bytes.in_endpoints) {
-            ep.outstanding = 0U;
-            ++ep.epoch;
+        for (auto& counter : device->in_ep_counters) {
+            counter.outstanding = 0U;
+            ++counter.epoch;
         }
     }
     device->endpoint_cv.notify_all();

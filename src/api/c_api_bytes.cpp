@@ -71,13 +71,8 @@ bool has_endpoint(const mimusb_device* device, const std::uint8_t address) {
     return device->descriptors_set && device->bytes.interface_of.count(address) != 0U;
 }
 
-void reset_count(mimusb_device* device, EndpointRuntime* ep) {
-    {
-        std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-        ep->outstanding = 0U;
-        ++ep->epoch;
-    }
-    device->endpoint_cv.notify_all();
+void reset_count(mimusb_device* device, const std::uint8_t address) {
+    mimusb::detail::reset_endpoint_counter(device, address);
 }
 
 mimusb_result stall_command(mimusb_device* device, const std::uint8_t address, const bool stall,
@@ -101,8 +96,8 @@ mimusb_result stall_command(mimusb_device* device, const std::uint8_t address, c
                                            kCommandAttempts),
                       field, "The board did not accept the request.", MIMUSB_T_EP_STALL);
     if (r == MIMUSB_OK) {
-        if (EndpointRuntime* ep = runtime_of(device, address))
-            reset_count(device, ep);
+        if (runtime_of(device, address) != nullptr)
+            reset_count(device, address);
     }
     return r;
 }
@@ -300,7 +295,12 @@ mimusb_device_set_descriptors(mimusb_device* device, const mimusb_device_descrip
         device->bytes.interface_of = std::move(interface_of);
         device->bytes.in_endpoints = std::move(runtimes);
         device->descriptors_set = true;
+        for (auto& counter : device->in_ep_counters) {
+            counter.outstanding = 0U;
+            ++counter.epoch;
+        }
     }
+    device->endpoint_cv.notify_all();
     device->dirty = true;
     if (device->batch_open)
         return MIMUSB_OK;
@@ -336,6 +336,10 @@ mimusb_device_clear_descriptors(mimusb_device* device, const mimusb_commit_timeo
         device->bytes = mimusb_device::ByteDevice{};
         device->descriptors_set = false;
         device->byte_policies.clear();
+        for (auto& counter : device->in_ep_counters) {
+            counter.outstanding = 0U;
+            ++counter.epoch;
+        }
     }
     device->endpoint_cv.notify_all();
     if (!was_set)
@@ -396,8 +400,9 @@ mimusb_result MIMUSB_CALL mimusb_device_endpoint_set_policy(mimusb_device* devic
         device->byte_policies[address] = *policy;
         if (EndpointRuntime* ep = runtime_of(device, address)) {
             ep->policy = *policy;
-            ep->outstanding = 0U;
-            ++ep->epoch;
+            auto& counter = device->in_ep_counters[address & 0x0FU];
+            counter.outstanding = 0U;
+            ++counter.epoch;
         }
     }
     device->endpoint_cv.notify_all();
@@ -413,8 +418,19 @@ mimusb_result MIMUSB_CALL mimusb_device_endpoint_write(mimusb_device* device, co
     const char* field = "device.endpoint.write";
     if (const mimusb_result r = live_device(device, field); r != MIMUSB_OK)
         return r;
-    EndpointRuntime* ep = runtime_of(device, address);
-    if (ep == nullptr || (data == nullptr && length != 0U)) {
+    mimusb::detail::EndpointSnapshot snap;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> nodes(device->nodes_mutex);
+        std::lock_guard<std::mutex> lock(device->endpoint_mutex);
+        if (const EndpointRuntime* ep = runtime_of(device, address)) {
+            snap.max_packet_size = ep->max_packet_size;
+            snap.isochronous = ep->isochronous;
+            snap.policy = ep->policy;
+            found = true;
+        }
+    }
+    if (!found || (data == nullptr && length != 0U)) {
         set_error(MIMUSB_ERR_PARAM, field,
                   "The address must be an IN endpoint of the descriptors; data is null only with "
                   "length 0.",
@@ -423,7 +439,7 @@ mimusb_result MIMUSB_CALL mimusb_device_endpoint_write(mimusb_device* device, co
     }
     if (const mimusb_result r = link_ready(device, field); r != MIMUSB_OK)
         return r;
-    return mimusb::detail::endpoint_write(device, 0U, ep, address, data, length, timeout_ms);
+    return mimusb::detail::endpoint_write(device, 0U, snap, address, data, length, timeout_ms);
 }
 MIMUSB_C_RESULT_CATCH("device.endpoint.write")
 
@@ -463,7 +479,7 @@ mimusb_result MIMUSB_CALL mimusb_device_endpoint_flush(mimusb_device* device, co
                                            control_timeout_ms, kCommandAttempts),
                       field, "The board did not accept the request.", MIMUSB_T_EP_FLUSH);
     if (r == MIMUSB_OK)
-        reset_count(device, ep);
+        reset_count(device, address);
     return r;
 }
 MIMUSB_C_RESULT_CATCH("device.endpoint.flush")

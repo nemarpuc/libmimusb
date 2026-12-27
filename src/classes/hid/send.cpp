@@ -68,13 +68,14 @@ mimusb_result write_report(HidNode* node, const std::uint8_t* report, std::size_
                            const char* field, std::uint32_t send_timeout_ms) noexcept {
     mimusb_device* device = node->owner->device;
     // The same path as a generic Node's write, so the wait policy counts the report.
-    mimusb::detail::EndpointRuntime* ep =
-        mimusb::detail::write_runtime(node->owner, node->config.ep_in.address);
-    mimusb_result result = ep == nullptr
-                               ? MIMUSB_ERR_INTERNAL
-                               : mimusb::detail::endpoint_write(device, public_node_id(node->owner),
-                                                                ep, node->config.ep_in.address,
-                                                                report, length, send_timeout_ms);
+    mimusb::detail::EndpointSnapshot ep;
+    const bool found =
+        mimusb::detail::write_snapshot(node->owner, node->config.ep_in.address, &ep);
+    mimusb_result result =
+        !found ? MIMUSB_ERR_INTERNAL
+               : mimusb::detail::endpoint_write(device, public_node_id(node->owner), ep,
+                                                node->config.ep_in.address, report, length,
+                                                send_timeout_ms);
     std::int32_t native = 0;
     switch (result) {
     case MIMUSB_OK:

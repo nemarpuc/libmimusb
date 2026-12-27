@@ -70,13 +70,8 @@ mimusb_result link_ready(mimusb_node* node, const char* field) {
     return MIMUSB_OK;
 }
 
-void reset_count(mimusb_device* device, EndpointRuntime* ep) {
-    {
-        std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-        ep->outstanding = 0U;
-        ++ep->epoch;
-    }
-    device->endpoint_cv.notify_all();
+void reset_count(mimusb_device* device, const std::uint8_t address) {
+    mimusb::detail::reset_endpoint_counter(device, address);
 }
 
 mimusb_result stall_command(mimusb_node* node, const std::uint8_t address, const bool stall,
@@ -100,8 +95,8 @@ mimusb_result stall_command(mimusb_node* node, const std::uint8_t address, const
                              kCommandAttempts),
         field, "The board did not accept the request.", MIMUSB_T_EP_STALL, public_node_id(node));
     if (r == MIMUSB_OK) {
-        if (EndpointRuntime* ep = runtime_of(node, address))
-            reset_count(device, ep);
+        if (runtime_of(node, address) != nullptr)
+            reset_count(device, address);
     }
     return r;
 }
@@ -127,37 +122,58 @@ std::uint8_t shared_depth(const std::vector<mimusb_node*>& nodes, const std::uin
 
 namespace mimusb::detail {
 
-// The runtime of the IN endpoint a Node writes to: its own; for an endpoint Nodes share, with the
-// wait policy, the one the first live Node of it keeps (the board has one queue for the endpoint,
-// and its count of finished transfers goes to every Node's runtime of that address, which each
-// clamp at zero).
-EndpointRuntime* write_runtime(mimusb_node* node, const std::uint8_t address) {
-    EndpointRuntime* own = nullptr;
-    for (EndpointRuntime& ep : node->in_endpoints) {
-        if (ep.address == address)
-            own = &ep;
+void reset_endpoint_counter(mimusb_device* device, const std::uint8_t address) {
+    {
+        std::lock_guard<std::mutex> lock(device->endpoint_mutex);
+        auto& counter = device->in_ep_counters[address & 0x0FU];
+        counter.outstanding = 0U;
+        ++counter.epoch;
     }
-    // Only a wait policy counts transfers, so only it needs the one count of the interface; the
-    // other policies keep the report path free of the walk (and its lock).
-    if (own != nullptr && own->policy.on_full == MIMUSB_FULL_WAIT) {
-        for (mimusb_node* other : live_nodes(node->device)) {
-            for (EndpointRuntime& ep : other->in_endpoints) {
-                if (ep.address == address)
-                    return &ep;
-            }
+    device->endpoint_cv.notify_all();
+}
+
+// Copies the immutable write parameters of IN endpoint `address` of `node` under lock.
+// When Nodes share an endpoint, uses the least depth (shared_depth) across live Nodes so the
+// wait policy matches the board's actual queue depth.
+bool write_snapshot(mimusb_node* node, const std::uint8_t address, EndpointSnapshot* out) {
+    mimusb_device* device = node->device;
+    std::lock_guard<std::mutex> nodes_lock(device->nodes_mutex);
+    std::lock_guard<std::mutex> ep_lock(device->endpoint_mutex);
+    const EndpointRuntime* own = nullptr;
+    for (const EndpointRuntime& ep : node->in_endpoints) {
+        if (ep.address == address) {
+            own = &ep;
+            break;
         }
     }
-    return own;
+    if (own == nullptr)
+        return false;
+    out->max_packet_size = own->max_packet_size;
+    out->isochronous = own->isochronous;
+    out->policy = own->policy;
+    if (own->policy.on_full == MIMUSB_FULL_WAIT) {
+        std::uint8_t depth = own->policy.depth;
+        for (const mimusb_node* other : device->slots) {
+            if (other == nullptr || other->closed)
+                continue;
+            for (const EndpointRuntime& ep : other->in_endpoints) {
+                if (ep.address == address && ep.policy.depth < depth)
+                    depth = ep.policy.depth;
+            }
+        }
+        out->policy.depth = depth;
+    }
+    return true;
 }
 
 // One transfer to an IN endpoint in frames, as mimusb_node_endpoint_write describes; the shared
 // path of every Node's writes, the reports of a HID Node included.
 mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
-                             EndpointRuntime* ep, const std::uint8_t address,
+                             const EndpointSnapshot ep, const std::uint8_t address,
                              // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
                              const std::uint8_t* data, const std::size_t length,
                              const std::uint32_t timeout_ms) {
-    const bool waits = ep->policy.on_full == MIMUSB_FULL_WAIT;
+    const bool waits = ep.policy.on_full == MIMUSB_FULL_WAIT;
     if (waits && timeout_ms == 0U) {
         set_error(MIMUSB_ERR_UNSET_FIELD, "timeout_ms",
                   "A write to an endpoint with the wait policy needs a timeout.");
@@ -166,17 +182,17 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
 
     // An isochronous transfer is one packet, sent in one frame of the bus (USB 2.0 5.6): the
     // library does not split it into several, which would be several frames of the bus.
-    if (ep->isochronous && length > ep->max_packet_size) {
+    if (ep.isochronous && length > ep.max_packet_size) {
         set_error(MIMUSB_ERR_PARAM, "node.endpoint.write",
                   "An isochronous transfer is one packet: at most the endpoint's packet size "
                   "(the largest of its settings); that size is in length.",
-                  0, 0, node_id, 0, address, ep->max_packet_size);
+                  0, 0, node_id, 0, address, ep.max_packet_size);
         return MIMUSB_ERR_PARAM;
     }
     // Frames: a multiple of the packet size each, except the last, so the target sees the
     // transfer it would have seen whole. The library adds no zero-length packet.
     const std::size_t largest = std::max<std::size_t>(device->board.max_transfer_bytes, 1U);
-    const std::size_t packet = std::max<std::size_t>(ep->max_packet_size, 1U);
+    const std::size_t packet = std::max<std::size_t>(ep.max_packet_size, 1U);
     const std::size_t chunk = largest >= packet ? largest - largest % packet : largest;
     const std::size_t frames = length == 0U ? 1U : (length + chunk - 1U) / chunk;
     if (frames > 65535U) {
@@ -188,6 +204,7 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     static const std::uint8_t kEmpty[1] = {0};
+    mimusb::detail::DeviceEndpointCounter& counter = device->in_ep_counters[address & 0x0FU];
     for (std::size_t frame = 0U; frame < frames; ++frame) {
         const std::size_t offset = frame * chunk;
         const std::size_t size = length == 0U ? 0U : std::min(chunk, length - offset);
@@ -195,9 +212,9 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
         std::uint64_t epoch = 0U;
         if (waits) {
             std::unique_lock<std::mutex> lock(device->endpoint_mutex);
-            epoch = ep->epoch;
-            const std::uint32_t depth = ep->policy.depth;
-            while (ep->epoch == epoch && ep->outstanding >= depth) {
+            epoch = counter.epoch;
+            const std::uint32_t depth = ep.policy.depth;
+            while (counter.epoch == epoch && counter.outstanding >= depth) {
                 if (device->link.failed()) {
                     set_error(MIMUSB_ERR_NO_DEVICE, "node.endpoint.write",
                               "The serial link is gone.", 0, 0, node_id);
@@ -219,7 +236,7 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
                 device->endpoint_cv.wait_until(
                     lock, std::min(deadline, now + std::chrono::milliseconds(50)));
             }
-            if (ep->epoch != epoch) {
+            if (counter.epoch != epoch) {
                 const mimusb_result r = sent_any ? MIMUSB_ERR_SHORT_TRANSFER : MIMUSB_ERR_BUSY;
                 set_error(r, "node.endpoint.write",
                           "The endpoint was flushed, stalled, reconfigured or unmounted while "
@@ -227,7 +244,7 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
                           0, 0, node_id, 0, address, static_cast<std::uint32_t>(offset));
                 return r;
             }
-            ++ep->outstanding;
+            ++counter.outstanding;
         }
         std::int32_t os_error = 0;
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -242,8 +259,8 @@ mimusb_result endpoint_write(mimusb_device* device, const std::uint16_t node_id,
         if (waits) {
             // Nothing (or not all) of this frame reached the board: it will not report it done.
             std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-            if (ep->epoch == epoch && ep->outstanding > 0U)
-                --ep->outstanding;
+            if (counter.epoch == epoch && counter.outstanding > 0U)
+                --counter.outstanding;
         }
         mimusb_result r = MIMUSB_ERR_IO;
         switch (status) {
@@ -277,8 +294,8 @@ mimusb_result MIMUSB_CALL mimusb_node_endpoint_write(mimusb_node* node, const ui
     mimusb::detail::clear_error();
     if (const mimusb_result r = check_call(node, "node.endpoint.write"); r != MIMUSB_OK)
         return r;
-    EndpointRuntime* ep = mimusb::detail::write_runtime(node, address);
-    if (ep == nullptr || (data == nullptr && length != 0U)) {
+    mimusb::detail::EndpointSnapshot ep;
+    if (!mimusb::detail::write_snapshot(node, address, &ep) || (data == nullptr && length != 0U)) {
         set_error(MIMUSB_ERR_PARAM, "node.endpoint.write",
                   "The address must be an IN endpoint of the Node; data is null only with length "
                   "0.",
@@ -328,7 +345,7 @@ mimusb_result MIMUSB_CALL mimusb_node_endpoint_flush(mimusb_node* node, const ui
                                    kCommandAttempts),
         field, "The board did not accept the request.", MIMUSB_T_EP_FLUSH, public_node_id(node));
     if (r == MIMUSB_OK)
-        reset_count(node->device, ep);
+        reset_count(node->device, address);
     return r;
 }
 MIMUSB_C_RESULT_CATCH("node.endpoint.flush")
@@ -387,9 +404,20 @@ mimusb_result MIMUSB_CALL mimusb_node_endpoint_set_policy(mimusb_node* node, con
         }
     }
     {
+        std::lock_guard<std::mutex> nodes_lock(device->nodes_mutex);
         std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-        ep->outstanding = 0U;
-        ++ep->epoch;
+        // Keep shared-endpoint Nodes in sync with the board's active on_full mode.
+        for (mimusb_node* other : device->slots) {
+            if (other == nullptr || other->closed)
+                continue;
+            for (EndpointRuntime& shared : other->in_endpoints) {
+                if (shared.address == address)
+                    shared.policy.on_full = policy->on_full;
+            }
+        }
+        auto& counter = device->in_ep_counters[address & 0x0FU];
+        counter.outstanding = 0U;
+        ++counter.epoch;
     }
     device->endpoint_cv.notify_all();
     // The copy the composer reads at the next commit.

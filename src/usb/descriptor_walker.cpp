@@ -108,15 +108,16 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
                       static_cast<std::uint32_t>(configuration_length));
     const std::uint8_t* c = configuration;
     const auto total = static_cast<std::uint32_t>(configuration_length);
-    if (c[0] < 9U || le16(&c[2]) > configuration_length)
+    if (c[0] < 9U || c[0] > configuration_length || le16(&c[2]) > configuration_length)
         return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "The configuration header bLength must be at least 9 and wTotalLength must "
-                      "fit within configuration_length.",
-                      c[0] < 9U ? 0U : 2U, c[0] < 9U ? c[0] : le16(&c[2]));
+                      "The configuration header bLength must be 9 to configuration_length and "
+                      "wTotalLength must fit within configuration_length.",
+                      (c[0] < 9U || c[0] > configuration_length) ? 0U : 2U,
+                      (c[0] < 9U || c[0] > configuration_length) ? c[0] : le16(&c[2]));
 
     std::vector<std::uint8_t> settings(lim.max_interfaces, 0U);
     std::uint8_t interface_number = 0, alternate = 0;
-    std::uint32_t pos = 9U;
+    std::uint32_t pos = c[0];
     bool inside = false;
     while (pos < total) {
         const std::uint8_t l = c[pos];
@@ -177,12 +178,25 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
                     error, MIMUSB_ERR_OVERFLOW, kConfig,
                     "Endpoint number must be 1 to mimusb_board_limits.max_endpoint_number.",
                     static_cast<std::uint32_t>(lim.max_endpoint_number), number);
-            const std::size_t max_pkt = std::max(lim.max_transfer_bytes, lim.max_endpoint_bytes);
-            if (max_packet_size == 0U || max_packet_size > max_pkt)
-                return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
-                              "Endpoint max_packet_size must be 1 to the board's transfer limit.",
-                              static_cast<std::uint32_t>(max_pkt), max_packet_size);
-            out->endpoints.push_back(WalkedEndpoint{address, xfer, interval, max_packet_size,
+            const std::uint16_t pkt_size =
+                xfer == MIMUSB_TRANSFER_ISOCHRONOUS ? static_cast<std::uint16_t>(max_packet_size & 0x07FFU)
+                                                    : max_packet_size;
+            if (xfer == MIMUSB_TRANSFER_ISOCHRONOUS) {
+                if ((lim.transfer_types & (1U << MIMUSB_TRANSFER_ISOCHRONOUS)) == 0U)
+                    return refuse(error, MIMUSB_ERR_UNSUPPORTED, kConfig,
+                                  "This board does not support isochronous endpoints.", pos + 3U,
+                                  attributes);
+                if (pkt_size == 0U || pkt_size > lim.max_transfer_bytes)
+                    return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
+                                  "Isochronous max_packet_size must be 1 to max_transfer_bytes.",
+                                  static_cast<std::uint32_t>(lim.max_transfer_bytes), pkt_size);
+            } else {
+                if (pkt_size == 0U || pkt_size > lim.max_endpoint_bytes)
+                    return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
+                                  "Endpoint max_packet_size must be 1 to max_endpoint_bytes.",
+                                  static_cast<std::uint32_t>(lim.max_endpoint_bytes), pkt_size);
+            }
+            out->endpoints.push_back(WalkedEndpoint{address, xfer, interval, pkt_size,
                                                     interface_number, alternate, pos});
             break;
         }

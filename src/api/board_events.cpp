@@ -100,21 +100,9 @@ void deliver_event(mimusb_device* device, const tr::BoardEvent& board) noexcept 
             return;
         const std::uint32_t done = static_cast<std::uint32_t>(d[1] | (d[2] << 8));
         {
-            // As reset_endpoint_counts: nodes_mutex for the whole walk, then endpoint_mutex.
-            std::lock_guard<std::mutex> nodes(device->nodes_mutex);
             std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-            for (mimusb_node* node : device->slots) {
-                if (node == nullptr || node->closed)
-                    continue;
-                for (EndpointRuntime& ep : node->in_endpoints) {
-                    if (ep.address == d[0])
-                        ep.outstanding = ep.outstanding > done ? ep.outstanding - done : 0U;
-                }
-            }
-            for (EndpointRuntime& ep : device->bytes.in_endpoints) {
-                if (ep.address == d[0])
-                    ep.outstanding = ep.outstanding > done ? ep.outstanding - done : 0U;
-            }
+            auto& counter = device->in_ep_counters[d[0] & 0x0FU];
+            counter.outstanding = counter.outstanding > done ? counter.outstanding - done : 0U;
         }
         device->endpoint_cv.notify_all();
         return;
@@ -240,11 +228,12 @@ void deliver_event(mimusb_device* device, const tr::BoardEvent& board) noexcept 
         {
             std::lock_guard<std::mutex> nodes(device->nodes_mutex);
             std::lock_guard<std::mutex> lock(device->endpoint_mutex);
-            for (EndpointRuntime& ep : device->bytes.in_endpoints) {
+            for (const EndpointRuntime& ep : device->bytes.in_endpoints) {
                 const auto found = device->bytes.interface_of.find(ep.address);
                 if (found != device->bytes.interface_of.end() && found->second == d[0]) {
-                    ep.outstanding = 0U;
-                    ++ep.epoch;
+                    auto& counter = device->in_ep_counters[ep.address & 0x0FU];
+                    counter.outstanding = 0U;
+                    ++counter.epoch;
                 }
             }
             // The same for the IN endpoints of the Nodes' interfaces: the writers that wait on
@@ -256,11 +245,10 @@ void deliver_event(mimusb_device* device, const tr::BoardEvent& board) noexcept 
                     if (itf.number != d[0])
                         continue;
                     itf.for_each_endpoint([&](const mimusb_usb_endpoint& e) {
-                        for (EndpointRuntime& ep : node->in_endpoints) {
-                            if (ep.address == e.address) {
-                                ep.outstanding = 0U;
-                                ++ep.epoch;
-                            }
+                        if ((e.address & 0x80U) != 0U) {
+                            auto& counter = device->in_ep_counters[e.address & 0x0FU];
+                            counter.outstanding = 0U;
+                            ++counter.epoch;
                         }
                     });
                 }

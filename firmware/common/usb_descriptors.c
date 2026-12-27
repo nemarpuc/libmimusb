@@ -104,14 +104,14 @@ bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
         return false;
     const uint8_t* cfg = c->config_bytes;
     const uint16_t len = c->config.total;
-    if (cfg[0] < 9 || (uint16_t)(cfg[2] | (cfg[3] << 8)) > len)
+    if (cfg[0] < 9 || cfg[0] > len || (uint16_t)(cfg[2] | (cfg[3] << 8)) > len)
         return false;
 
     walk_itf_t w;
     walk_group_t g;
     memset(&w, 0, sizeof(w));
     memset(&g, 0, sizeof(g));
-    uint16_t pos = 9;
+    uint16_t pos = cfg[0];
     while (pos < len) {
         const uint8_t l = cfg[pos];
         if (l < 2 || (uint32_t)pos + l > len)
@@ -167,19 +167,26 @@ bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
             const bool in = (address & 0x80) != 0;
             if (number == 0 || number > MIMUSB_MAX_ENDPOINT_NUMBER)
                 return false;
-            if (size == 0 || size > MIMUSB_MAX_TRANSFER_BYTES)
-                return false;
             const uint8_t xfer = attributes & 0x03;
+            const uint16_t pkt_size =
+                xfer == TUSB_XFER_ISOCHRONOUS ? (uint16_t)(size & 0x07FFu) : size;
+            if (xfer == TUSB_XFER_ISOCHRONOUS) {
+                if (MIMUSB_ISO_BYTES == 0 || pkt_size == 0 || pkt_size > MIMUSB_ISO_BYTES)
+                    return false;
+            } else {
+                if (pkt_size == 0 || pkt_size > MIMUSB_MAX_ENDPOINT_BYTES)
+                    return false;
+            }
             mimusb_ep_info_t* info = &out->ep[in ? 1 : 0][number];
             if (info->kind == MIMUSB_EP_GENERIC) {
-                if (xfer == TUSB_XFER_ISOCHRONOUS && size > info->packet_size)
-                    info->packet_size = size;
+                if (xfer == TUSB_XFER_ISOCHRONOUS && pkt_size > info->packet_size)
+                    info->packet_size = pkt_size;
             } else {
                 info->kind = MIMUSB_EP_GENERIC;
                 info->type = xfer;
                 info->attributes = attributes;
                 info->interval = interval;
-                info->packet_size = size;
+                info->packet_size = pkt_size;
                 info->interface = w.number;
             }
             break;
@@ -280,7 +287,7 @@ uint16_t const* tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
             bool known = false;
             for (uint8_t k = 0; k < count; k++)
                 known = known || langs[k] == s->language;
-            if (!known)
+            if (!known && count < (sizeof(g_desc_string) / sizeof(g_desc_string[0]) - 1))
                 langs[count++] = s->language;
         }
         if (count == 0)

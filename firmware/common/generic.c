@@ -692,12 +692,12 @@ static bool set_interface(uint8_t rhport, tusb_control_request_t const* request)
     switch_t sw = {.rhport = rhport, .itf = itf, .from = g_alt[itf], .to = alt, .ok = true};
     scan_endpoints(cfg + cfg[0], end, stop_visit, &sw);
     sw.ok = scan_endpoints(cfg + cfg[0], end, start_visit, &sw);
-    g_alt[itf] = alt;
     if (!sw.ok) {
         dcd_edpt_stall(rhport, 0x00);
         dcd_edpt_stall(rhport, 0x80);
         return true;
     }
+    g_alt[itf] = alt;
     tud_control_status(rhport, request);
     const uint8_t ev[2] = {itf, alt};
     mimusb_send_event(MIMUSB_EV_SET_INTERFACE, ev, sizeof(ev));
