@@ -484,38 +484,47 @@ mimusb_result HidClass::build(mimusb_device* device, mimusb_spec* spec,
         std::uint64_t needed;
     };
     const mimusb_linux_hid_policy& linux_hid = device->config.target.linux_hid;
-    if (linux_hid.descriptor_bytes == 0U || linux_hid.fields_per_report == 0U ||
+    const bool linux_hid_all_zero =
+        linux_hid.descriptor_bytes == 0U && linux_hid.fields_per_report == 0U &&
+        linux_hid.global_stack_depth == 0U && linux_hid.report_size_bits == 0U &&
+        linux_hid.usages == 0U && linux_hid.report_data_bits == 0U;
+    const bool linux_hid_any_zero =
+        linux_hid.descriptor_bytes == 0U || linux_hid.fields_per_report == 0U ||
         linux_hid.global_stack_depth == 0U || linux_hid.report_size_bits == 0U ||
-        linux_hid.usages == 0U || linux_hid.report_data_bits == 0U) {
+        linux_hid.usages == 0U || linux_hid.report_data_bits == 0U;
+    if (!linux_hid_all_zero && linux_hid_any_zero) {
         set_error(MIMUSB_ERR_UNSET_FIELD, "target.linux_hid",
-                  "Every linux_hid limit is required to open a Node of a HID Spec.");
+                  "Either leave all linux_hid fields zero (no Linux parser cap) or set every "
+                  "linux_hid limit.");
         return MIMUSB_ERR_UNSET_FIELD;
     }
-    const mimusb::hid::DescriptorRequirements& needs = hid.requirements;
-    const std::array<Limit, 6> limits{{
-        {"spec.descriptor.linux_hid", "The descriptor exceeds linux_hid.descriptor_bytes.",
-         linux_hid.descriptor_bytes, hid.descriptor.size()},
-        {"spec.requirements.maximum_fields_per_report",
-         "A report has more fields than linux_hid.fields_per_report.", linux_hid.fields_per_report,
-         needs.maximum_fields_per_report},
-        {"spec.requirements.maximum_global_stack_depth",
-         "The descriptor pushes deeper than linux_hid.global_stack_depth.",
-         linux_hid.global_stack_depth, needs.maximum_global_stack_depth},
-        {"spec.requirements.maximum_report_size_bits",
-         "A Report Size is larger than linux_hid.report_size_bits.", linux_hid.report_size_bits,
-         needs.maximum_report_size_bits},
-        {"spec.requirements.maximum_usages",
-         "The descriptor has more Usages than linux_hid.usages.", linux_hid.usages,
-         needs.maximum_usages},
-        {"spec.requirements.maximum_report_data_bits",
-         "A report is larger than linux_hid.report_data_bits.", linux_hid.report_data_bits,
-         needs.maximum_report_data_bits},
-    }};
-    for (const Limit& limit : limits) {
-        if (limit.needed > limit.allowed) {
-            set_error(MIMUSB_ERR_OVERFLOW, limit.field, limit.reason, 0, 0, 0, 0,
-                      saturate_u32(limit.allowed), saturate_u32(limit.needed));
-            return MIMUSB_ERR_OVERFLOW;
+    if (!linux_hid_all_zero) {
+        const mimusb::hid::DescriptorRequirements& needs = hid.requirements;
+        const std::array<Limit, 6> limits{{
+            {"spec.descriptor.linux_hid", "The descriptor exceeds linux_hid.descriptor_bytes.",
+             linux_hid.descriptor_bytes, hid.descriptor.size()},
+            {"spec.requirements.maximum_fields_per_report",
+             "A report has more fields than linux_hid.fields_per_report.",
+             linux_hid.fields_per_report, needs.maximum_fields_per_report},
+            {"spec.requirements.maximum_global_stack_depth",
+             "The descriptor pushes deeper than linux_hid.global_stack_depth.",
+             linux_hid.global_stack_depth, needs.maximum_global_stack_depth},
+            {"spec.requirements.maximum_report_size_bits",
+             "A Report Size is larger than linux_hid.report_size_bits.", linux_hid.report_size_bits,
+             needs.maximum_report_size_bits},
+            {"spec.requirements.maximum_usages",
+             "The descriptor has more Usages than linux_hid.usages.", linux_hid.usages,
+             needs.maximum_usages},
+            {"spec.requirements.maximum_report_data_bits",
+             "A report is larger than linux_hid.report_data_bits.", linux_hid.report_data_bits,
+             needs.maximum_report_data_bits},
+        }};
+        for (const Limit& limit : limits) {
+            if (limit.needed > limit.allowed) {
+                set_error(MIMUSB_ERR_OVERFLOW, limit.field, limit.reason, 0, 0, 0, 0,
+                          saturate_u32(limit.allowed), saturate_u32(limit.needed));
+                return MIMUSB_ERR_OVERFLOW;
+            }
         }
     }
     for (const auto& report : hid.report_capabilities) {

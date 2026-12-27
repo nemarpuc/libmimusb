@@ -822,11 +822,11 @@ typedef struct mimusb_mouse_options {
 } mimusb_mouse_options;
 
 /* One-bit controls on any HUT page: Consumer, System Control, Camera Control, Telephony, ...
- * allowed_usages, usage_semantics, expected_linux_event_types and expected_linux_codes are
- * parallel arrays of allowed_usage_count entries, all required. The expected Linux strings (such
- * as "EV_KEY" and "KEY_PLAYPAUSE") are kept with the Spec as a record; the library does not read
- * them. On the Camera Control page (0x90) only Auto-focus (0x20) and Shutter (0x21) exist, each
- * as MIMUSB_USAGE_ONE_SHOT. */
+ * allowed_usages and usage_semantics are required parallel arrays of allowed_usage_count entries.
+ * expected_linux_event_types and expected_linux_codes are optional parallel arrays: either leave
+ * both NULL or provide both with non-empty strings (such as "EV_KEY" and "KEY_PLAYPAUSE"), which
+ * are kept with the Spec as a record and not read by the library. On the Camera Control page
+ * (0x90) only Auto-focus (0x20) and Shutter (0x21) exist, each as MIMUSB_USAGE_ONE_SHOT. */
 typedef struct mimusb_toggle_options {
     uint32_t struct_size;
     uint32_t reserved;
@@ -847,8 +847,8 @@ typedef struct mimusb_toggle_options {
 
 /* One axis. usage_page and usage must be the ones of role (docs/PROFILES.md); neutral_value is the
  * value sent at rest and on close, and may be any value in the range, zero included. The expected
- * string (such as "ABS_X") is required and kept with the Spec as a record; the library does not
- * read it. */
+ * string (such as "ABS_X") is optional: leave NULL to omit, or provide a non-empty string kept
+ * with the Spec as a record (the library does not read it). */
 typedef struct mimusb_gamepad_axis_option {
     mimusb_axis_role role;
     uint16_t usage_page;
@@ -1610,17 +1610,17 @@ MIMUSB_API mimusb_result MIMUSB_CALL mimusb_device_set_bos(mimusb_device* device
  * rules. Alternate settings and isochronous endpoints: see docs/API.md. */
 
 /* mimusb_device_set_descriptors
- * Presents the bytes unchanged; usb_device, usb_config and their strings are not used. The
- * descriptors are checked structurally without reading any class (docs/API.md lists every check).
- * Every IN endpoint needs a policy given with mimusb_device_endpoint_set_policy first.
+ * Presents the bytes unchanged; usb_device, usb_config and their strings are not used. Only
+ * memory, buffer, and board layout bounds are checked; USB 2.0 / USB 3.2 spec validation is left
+ * to the target OS (docs/API.md). Every IN endpoint needs a policy given with
+ * mimusb_device_endpoint_set_policy first.
  * Ownership: Copies the bytes.
  * Blocking: Commits as a Node open does: sends the descriptors, the strings of
  * mimusb_device_set_string, the Device's control rules and the policy of every IN endpoint, then
  * waits as timeouts says. Inside a batch it only stages them.
  * Returns: MIMUSB_OK; MIMUSB_ERR_PARAM for an invalid Device, a null argument, a wrong struct_size,
- * a nonzero reserved or a descriptor that does not hold together (the details name the field and
- * the offset); MIMUSB_ERR_UNSET_FIELD for a zero timeout, a bcdUSB of 0 or an IN endpoint with no
- * policy; MIMUSB_ERR_UNSUPPORTED for an isochronous endpoint on a board that has none;
+ * a nonzero reserved, or truncated/out-of-bounds descriptor bytes (the details name the field and
+ * the offset); MIMUSB_ERR_UNSET_FIELD for a zero timeout or an IN endpoint with no policy;
  * MIMUSB_ERR_OVERFLOW when the board's limits are exceeded; MIMUSB_ERR_BUSY while a Node is open;
  * the results of mimusb_device_commit. */
 MIMUSB_API mimusb_result MIMUSB_CALL
@@ -1861,7 +1861,8 @@ MIMUSB_API mimusb_result MIMUSB_CALL mimusb_spec_manifest(const mimusb_spec* spe
  * gap's number is in mimusb_error_detail.offset; nothing is sent), a repeated endpoint address,
  * Nodes sharing an interface against the rules of mimusb_node_placement, or an association that
  * does not match; MIMUSB_ERR_UNSET_FIELD for a required field, a required role or a timeout left
- * zero (for a HID Spec, also a target.linux_hid member); MIMUSB_ERR_UNSUPPORTED for a transfer type
+ * zero (for a HID Spec, also a partially zero target.linux_hid: either all six fields zero or all
+ * six nonzero); MIMUSB_ERR_UNSUPPORTED for a transfer type
  * the board does not have; MIMUSB_ERR_OVERFLOW when a limit of the board is exceeded; the results
  * of mimusb_device_commit. */
 MIMUSB_API mimusb_result MIMUSB_CALL mimusb_node_open(mimusb_device* device, mimusb_spec* spec,

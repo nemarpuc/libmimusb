@@ -151,10 +151,11 @@ static mimusb_result create_controller_spec(const mimusb_gamepad_options* option
             options->axes[index].neutral_value < options->axes[index].value.logical_minimum ||
             options->axes[index].neutral_value > options->axes[index].value.logical_maximum ||
             options->axes[index].usage_page == 0U || options->axes[index].usage == 0U ||
-            options->axes[index].expected_linux_code == nullptr ||
-            options->axes[index].expected_linux_code[0] == '\0') {
+            (options->axes[index].expected_linux_code != nullptr &&
+             options->axes[index].expected_linux_code[0] == '\0')) {
             set_error(MIMUSB_ERR_UNSET_FIELD, "gamepad.axes",
-                      "Every axis requires Usage, range, width, and Linux code.");
+                      "Every axis requires Usage, range, width, and a null or nonempty Linux "
+                      "code.");
             return MIMUSB_ERR_UNSET_FIELD;
         }
         if (!controller_axis_domain_matches_usage(options->axes[index])) {
@@ -168,7 +169,9 @@ static mimusb_result create_controller_spec(const mimusb_gamepad_options* option
         has_y = has_y || options->axes[index].role == MIMUSB_AXIS_Y;
         mimusb::detail::GamepadAxisConfig axis{};
         axis.axis = options->axes[index];
-        axis.expected_linux_code = options->axes[index].expected_linux_code;
+        if (options->axes[index].expected_linux_code != nullptr) {
+            axis.expected_linux_code = options->axes[index].expected_linux_code;
+        }
         axis.axis.expected_linux_code = nullptr;
         config.axes.push_back(std::move(axis));
     }

@@ -262,8 +262,9 @@ Common combinations:
 ### HUT semantics (`mimusb_usage_semantic`)
 
 Every entry in `allowed_usages` must declare its HUT 1.7 control type in
-`usage_semantics[index]` and supply non-empty target evidence strings in
-`expected_linux_event_types[index]` and `expected_linux_codes[index]`:
+`usage_semantics[index]`. `expected_linux_event_types` and `expected_linux_codes`
+are optional parallel arrays: either leave both `NULL` or provide both with
+non-empty strings for every entry:
 
 | `mimusb_usage_semantic` | HUT abbreviation | Accepted? | Emitted HID Main item flags |
 |---|---|---|---|
@@ -315,8 +316,8 @@ Application Collection `Generic Desktop / Gamepad` (`0x0001 / 0x0005`):
 
 ### Audited axis roles (`mimusb_axis_role`)
 
-Every axis entry in `options->axes` must match its HUT 1.7 Usage Page and Usage
-and provide a non-empty `expected_linux_code`:
+Every axis entry in `options->axes` must match its HUT 1.7 Usage Page and Usage;
+`expected_linux_code` is optional (`NULL` to omit, or a non-empty string):
 
 | `mimusb_axis_role` | `usage_page` | `usage` | Required range / `neutral_value` rule |
 |---|---:|---:|---|
