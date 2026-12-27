@@ -115,7 +115,7 @@ Each Node names its interface with its interface number, which is the `bInterfac
 
 ## Host library
 
-Limits of each profile (axes, contact slots, usages, Report ID rules) are those of `libaoahid`, validated by the `mimusb_spec_create_*` calls; the options structures in `mimusb.h` document each field. The Linux HID parser limits in `mimusb_device_config.target.linux_hid` are the caller's and must be nonzero to open a Node of a HID Spec (a Device that opens none leaves them 0); the values to use are those of the kernel source below (4096, 256, 4, 256, 12288, 65528; the library puts none in for you), and `mimusb_node_open` refuses a Spec that exceeds one with `MIMUSB_ERR_OVERFLOW`.
+Limits of each profile (axes, contact slots, usages, Report ID rules) are those of `libaoahid`, validated by the `mimusb_spec_create_*` calls; the options structures in `mimusb.h` document each field. The Linux HID parser limits in `mimusb_device_config.target.linux_hid` are optional: leave all six fields zero to disable Linux parser cap enforcement, or set all six nonzero (e.g. 4096, 256, 4, 256, 12288, 65528 from the kernel source below; the library puts none in for you), in which case `mimusb_node_open` refuses a Spec that exceeds one with `MIMUSB_ERR_OVERFLOW` (setting only some of the six fields returns `MIMUSB_ERR_UNSET_FIELD`).
 
 ## Linux HID parser
 
