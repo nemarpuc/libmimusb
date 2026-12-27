@@ -6,6 +6,16 @@ change of the minor number may change the API, the ABI or the wire protocol.
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-27
+
+**Not hardware-verified as `tests/hw/README.md` defines it.** The C API, its ABI, and the wire protocol remain compatible with 0.7.5 (a 0.7.5 board still works, though relaxing firmware-side raw descriptor checks requires flashing 0.7.6 firmware). The relaxed raw descriptor path, optional `target.linux_hid`, and nullable target labels were exercised on an RP2040 board looped back to a Linux host at 7,812,500 baud (non-contiguous interfaces, `bInterval=0`, non-standard Bulk packet sizes, BOS with `bcdUSB=0x0200`, jumping alternate settings, raw CDC-ACM, raw UVC Bulk, and multi-interface HID), in addition to the unit and simulated-board test suites.
+
+### Changed
+
+- `mimusb_device_set_descriptors` and the firmware descriptor walk (`firmware/common/usb_descriptors.c`, `firmware/common/generic.c`) now enforce only buffer and board hardware bounds (descriptor lengths, `wTotalLength`, interface limit, endpoint number and transfer size limits) rather than USB 2.0 specification checks. Composed descriptors from `mimusb_spec_create_*` and `mimusb_device_config` remain strictly validated.
+- `mimusb_device_config.target.linux_hid` may now be left all-zero to skip Linux HID parser limits when targeting non-Linux hosts or testing parser boundaries. Setting any field still enables the Linux HID policy and requires the other fields to be non-zero.
+- `mimusb_gamepad_axis_option.expected_linux_code`, `mimusb_toggle_options.expected_linux_event_types`, and `mimusb_toggle_options.expected_linux_codes` may now be left `NULL` when host-side event labels are not needed.
+
 ## [0.7.5] - 2026-11-22
 
 **Not hardware-verified.** The C library, its ABI, the wire protocol and the firmware are those of 0.7.4 (the firmware only reports the new patch number; a 0.7.4 board still works). Only the host's check of a raw HID descriptor changed, and it was tested against the simulated board on a pseudo-terminal and the unit tests; no real board was used.
