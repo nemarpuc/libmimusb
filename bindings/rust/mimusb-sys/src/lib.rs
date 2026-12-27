@@ -1000,7 +1000,7 @@ extern "C" {
     /// Gives up a reference to a Spec.
     pub fn mimusb_spec_release(spec: *mut mimusb_spec);
     /// The report descriptor of a Spec.
-    pub fn mimusb_spec_descriptor(spec: *const mimusb_spec, bytes: *const *const u8, length: *mut usize) -> mimusb_result;
+    pub fn mimusb_spec_descriptor(spec: *const mimusb_spec, bytes: *mut *const u8, length: *mut usize) -> mimusb_result;
     /// What a Spec sends.
     pub fn mimusb_spec_manifest(spec: *const mimusb_spec, manifest: *mut mimusb_capability_manifest) -> mimusb_result;
     /// Opens a Node of any class: spec says what it is, placement says where it goes.

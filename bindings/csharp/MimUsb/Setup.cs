@@ -17,8 +17,8 @@ public sealed record UsbIdentity(ushort VendorId, ushort ProductId, string Manuf
 /// <summary>A device configuration and the unmanaged strings its pointers refer to.</summary>
 public sealed class DeviceConfigOwner : IDisposable
 {
-    private readonly nint _manufacturer;
-    private readonly nint _product;
+    private nint _manufacturer;
+    private nint _product;
 
     public DeviceConfig Config;
 
@@ -31,8 +31,16 @@ public sealed class DeviceConfigOwner : IDisposable
 
     public void Dispose()
     {
-        Marshal.FreeCoTaskMem(_manufacturer);
-        Marshal.FreeCoTaskMem(_product);
+        if (_manufacturer != 0)
+        {
+            Marshal.FreeCoTaskMem(_manufacturer);
+            _manufacturer = 0;
+        }
+        if (_product != 0)
+        {
+            Marshal.FreeCoTaskMem(_product);
+            _product = 0;
+        }
     }
 }
 
