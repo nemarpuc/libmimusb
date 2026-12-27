@@ -122,3 +122,8 @@ SDKs and TinyUSB under permissive licenses:
 | ARM CMSIS 5 (`ARM-software/CMSIS_5`) | STM32F4 `.hex` and `.bin` images | Apache-2.0 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#third-party-notices), `THIRD_PARTY_NOTICES.firmware.txt` |
 | STMicroelectronics `cmsis_device_f4` | STM32F4 `.hex` and `.bin` images | Apache-2.0 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#third-party-notices), `THIRD_PARTY_NOTICES.firmware.txt` |
 | Espressif ESP-IDF (`espressif/esp-idf`) | ESP32-S3 `.bin` image | Apache-2.0 | [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#third-party-notices), `THIRD_PARTY_NOTICES.firmware.txt` |
+
+## Planned for 1.0.0
+
+- Publish language binding and package-manager releases to PyPI, crates.io, NuGet, and vcpkg.
+- Enforce strict `SOVERSION` and ELF symbol version node bumping on any incompatible ABI change.
