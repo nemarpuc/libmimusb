@@ -248,18 +248,19 @@ void bytes_refusals_and_batch() {
     MIMUSB_CHECK(mimusb_device_set_string(device, 1, 0x0409, nullptr, 1) == MIMUSB_ERR_PARAM);
     MIMUSB_CHECK(mimusb_device_set_string(device, 1, 0x0409, unit, 127) == MIMUSB_ERR_PARAM);
 
-    // Every refusal names the field and the offset; nothing reaches the board.
+    // Every bounds refusal names the field and the offset; nothing reaches the board.
     const unsigned connects = fake_board_connects();
     {
-        Given g(device_bytes(0), config_bytes());
-        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) ==
-                     MIMUSB_ERR_UNSET_FIELD);
+        Bytes d = device_bytes();
+        d.pop_back();
+        Given g(d, config_bytes());
+        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) == MIMUSB_ERR_PARAM);
         MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.device") == 0 &&
-                     mimusb_last_error()->offset == 2U);
+                     mimusb_last_error()->offset == 0U);
     }
     {
         Bytes c = config_bytes();
-        c[2] = 33; // wTotalLength
+        c[2] = 33; // wTotalLength > configuration_length
         Given g(device_bytes(), c);
         MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) == MIMUSB_ERR_PARAM);
         MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.configuration") == 0 &&
@@ -267,30 +268,18 @@ void bytes_refusals_and_batch() {
     }
     {
         Bytes c = config_bytes();
-        c[21] = 1; // isochronous
+        c[20] = 0x80; // endpoint number 0
         Given g(device_bytes(), c);
-#ifdef SIM_ISO
-        // A board with isochronous endpoints takes it, and the bInterval of this one (0) is wrong.
-        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) == MIMUSB_ERR_PARAM);
-        MIMUSB_CHECK(mimusb_last_error()->offset == 24U);
-#else
         MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) ==
-                     MIMUSB_ERR_UNSUPPORTED);
-        MIMUSB_CHECK(mimusb_last_error()->offset == 21U);
-#endif
+                     MIMUSB_ERR_OVERFLOW);
+        MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.configuration") == 0);
     }
     {
-        Given g(device_bytes(0x0200), config_bytes(), bos_bytes()); // a BOS below 0x0201
-        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) == MIMUSB_ERR_PARAM);
-        MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.device") == 0);
-    }
-    {
-        Bytes b = bos_bytes();
-        b[4] = 3; // bNumDeviceCaps
+        Bytes b(4097, 0); // exceeds max_bos_bytes on every board variant
         Given g(device_bytes(), config_bytes(), b);
-        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) == MIMUSB_ERR_PARAM);
-        MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.bos") == 0 &&
-                     mimusb_last_error()->offset == 4U);
+        MIMUSB_CHECK(mimusb_device_set_descriptors(device, g.get(), &kCommit) ==
+                     MIMUSB_ERR_OVERFLOW);
+        MIMUSB_CHECK(std::strcmp(mimusb_last_error()->field, "descriptors.bos") == 0);
     }
     {
         Given g;

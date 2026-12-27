@@ -70,14 +70,17 @@ typedef struct {
 // another setting extends the span of the interface it belongs to, so that TinyUSB's open (which
 // is called once per interface, or once per association) takes the settings with it.
 static bool finish_interface(const walk_itf_t* w, uint16_t end, mimusb_layout_t* out) {
-    if (w->seen != w->declared)
-        return false;
     const uint8_t n = w->number;
+    if (n >= MIMUSB_MAX_INTERFACES)
+        return false;
     if (w->alt == 0) {
         out->itf_start[n] = w->start;
+        if (out->itf_alts[n] == 0)
+            out->count++;
         out->itf_alts[n] = 1;
-        out->count++;
     } else {
+        if (out->itf_alts[n] == 0 || out->itf_alts[n] == 255)
+            return false;
         out->itf_alts[n]++;
     }
     out->itf_span[n] = (uint16_t)(end - out->itf_start[n]);
@@ -85,7 +88,7 @@ static bool finish_interface(const walk_itf_t* w, uint16_t end, mimusb_layout_t*
     // calls the driver's open once for the group (process_set_config in usbd.c) and goes on from
     // the end of what open returns.
     const uint8_t first = out->itf_group[n];
-    if (first != n)
+    if (first < MIMUSB_MAX_INTERFACES && first != n)
         out->itf_span[first] = (uint16_t)(end - out->itf_start[first]);
     return true;
 }
@@ -93,43 +96,21 @@ static bool finish_interface(const walk_itf_t* w, uint16_t end, mimusb_layout_t*
 bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
     memset(out, 0, sizeof(*out));
 
-    // The device descriptor (USB 2.0 9.6.1): 18 bytes, one configuration, and a control endpoint
-    // size the board's controller driver can work with (8, 16, 32 or 64; 64 only at high speed).
+    // Only check what the firmware needs for memory bounds and TinyUSB layout extraction; USB 2.0
+    // spec validation belongs to the host library (composed APIs) or the target OS (raw bytes).
     if (!c->device.used || c->device.total != 18 || c->device.recv != 18)
         return false;
-    const uint8_t* d = c->device_bytes;
-    const uint8_t ep0 = d[7];
-    if (d[0] != 18 || d[1] != TUSB_DESC_DEVICE || d[17] != 1)
-        return false;
-    if (d[2] == 0 && d[3] == 0)
-        return false; // bcdUSB is given, not filled in
-    if (ep0 != 8 && ep0 != 16 && ep0 != 32 && ep0 != 64)
-        return false;
-#if TUD_OPT_HIGH_SPEED
-    if (ep0 != 64)
-        return false; // 9.6.1: a high-speed device has a 64-byte control endpoint, and only that
-#endif
-
-    // The configuration descriptor (9.6.3): its own length and total length, the one
-    // configuration the stack maps SET_CONFIGURATION(1) to, and the attribute bits (D7 set, D4..0
-    // reserved and zero).
-    if (!c->config.used || c->config.recv != c->config.total)
+    if (!c->config.used || c->config.recv != c->config.total || c->config.total < 9)
         return false;
     const uint8_t* cfg = c->config_bytes;
     const uint16_t len = c->config.total;
-    if (len < 9 || cfg[0] != 9 || cfg[1] != TUSB_DESC_CONFIGURATION)
-        return false;
-    if ((uint16_t)(cfg[2] | (cfg[3] << 8)) != len || cfg[5] != 1)
-        return false;
-    if ((cfg[7] & 0x80) == 0 || (cfg[7] & 0x1F) != 0)
+    if (cfg[0] < 9 || (uint16_t)(cfg[2] | (cfg[3] << 8)) > len)
         return false;
 
     walk_itf_t w;
     walk_group_t g;
     memset(&w, 0, sizeof(w));
     memset(&g, 0, sizeof(g));
-    uint32_t addresses = 0;     // bit n: OUT endpoint n, bit 16 + n: IN endpoint n, of any setting
-    uint32_t alt_addresses = 0; // the same, of the interface descriptor being walked
     uint16_t pos = 9;
     while (pos < len) {
         const uint8_t l = cfg[pos];
@@ -146,40 +127,26 @@ bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
         }
         switch (type) {
         case TUSB_DESC_INTERFACE_ASSOCIATION: {
-            // The association precedes the first of its interfaces and names the interfaces that
-            // follow it (USB-IF Interface Association Descriptor ECN): 8 bytes, bFirstInterface
-            // then bInterfaceCount. One at a time, not inside another.
-            if (l != 8 || g.pending || g.left != 0 || cfg[pos + 3] == 0)
-                return false;
-            g.first = cfg[pos + 2];
-            g.left = cfg[pos + 3];
-            g.pending = true;
-            if (g.first != out->count)
-                return false; // it names the interface that comes next
+            if (l >= 4) {
+                g.first = cfg[pos + 2];
+                g.left = cfg[pos + 3];
+                g.pending = true;
+            }
             break;
         }
         case TUSB_DESC_INTERFACE: {
-            // 9.6.5: the interface number, then the alternate setting. The numbers are 0, 1, 2, ...
-            // in order (the host composes them so, and TinyUSB binds an association by number); the
-            // alternate settings of an interface follow its setting 0 as 1, 2, ... in order, and
-            // nothing comes between them (an association, in particular, does not).
-            if (l != 9 || out->count > MIMUSB_MAX_INTERFACES)
+            if (l < 9)
                 return false;
             const uint8_t number = cfg[pos + 2];
             const uint8_t alt = cfg[pos + 3];
+            if (number >= MIMUSB_MAX_INTERFACES)
+                return false;
             if (alt == 0) {
-                if (out->count >= MIMUSB_MAX_INTERFACES || number != out->count)
-                    return false;
-                // The group an interface belongs to is named by its first interface; the first one
-                // also spans the whole group, which finish_interface completes.
-                out->itf_group[number] = g.left != 0 ? g.first : number;
+                out->itf_group[number] =
+                    (g.left != 0 && g.first < MIMUSB_MAX_INTERFACES) ? g.first : number;
                 if (g.left != 0)
                     g.left--;
                 g.pending = false;
-            } else {
-                if (out->count == 0 || number != out->count - 1 || g.pending ||
-                    alt != out->itf_alts[number] || out->itf_alts[number] == 255)
-                    return false;
             }
             memset(&w, 0, sizeof(w));
             w.inside = true;
@@ -187,14 +154,10 @@ bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
             w.alt = alt;
             w.declared = cfg[pos + 4];
             w.start = pos;
-            alt_addresses = 0;
             break;
         }
         case TUSB_DESC_ENDPOINT: {
-            // 7 bytes, or 9 with the bRefresh and bSynchAddress of an audio-class endpoint (USB
-            // Device Class Definition for Audio Devices 1.0, 4.6.1.1 and 4.6.2.1; the board reads no
-            // class, and the two bytes are served as given).
-            if (!w.inside || (l != 7 && l != 9) || ++w.seen > w.declared)
+            if (!w.inside || l < 7)
                 return false;
             const uint8_t address = cfg[pos + 2];
             const uint8_t number = address & 0x0F;
@@ -202,138 +165,42 @@ bool mimusb_walk_config(const mimusb_config_t* c, mimusb_layout_t* out) {
             const uint16_t size = (uint16_t)(cfg[pos + 4] | (cfg[pos + 5] << 8));
             const uint8_t interval = cfg[pos + 6];
             const bool in = (address & 0x80) != 0;
-            // 9.6.6: bits 6..4 of the address are zero and the number is not 0; the board's
-            // controller has endpoints up to MIMUSB_MAX_ENDPOINT_NUMBER.
-            if ((address & 0x70) != 0 || number == 0 || number > MIMUSB_MAX_ENDPOINT_NUMBER)
+            if (number == 0 || number > MIMUSB_MAX_ENDPOINT_NUMBER)
                 return false;
-            // The transfer type is bits 1..0 of bmAttributes. Interrupt and bulk carry nothing else
-            // there (9.6.6: bits 5..2 are for isochronous endpoints, 7..6 are reserved); an
-            // isochronous one carries its synchronization and usage type in bits 5..2.
+            if (size == 0 || size > MIMUSB_MAX_TRANSFER_BYTES)
+                return false;
             const uint8_t xfer = attributes & 0x03;
-            const bool iso = xfer == TUSB_XFER_ISOCHRONOUS;
-            if (iso ? (MIMUSB_ISO_BYTES == 0 || (attributes & 0xC0) != 0)
-                    : (attributes != TUSB_XFER_INTERRUPT && attributes != TUSB_XFER_BULK))
-                return false;
-            if (iso) {
-                // 5.6.3, 9.6.6: 1 to the largest the controller takes, and bInterval 1 at full
-                // speed (an exponent of 1 to 16 at high speed). Packet sizes that name more than one
-                // transaction per microframe (bits 12..11) are above MIMUSB_ISO_BYTES.
-                if (size == 0 || size > MIMUSB_ISO_BYTES)
-                    return false;
-#if TUD_OPT_HIGH_SPEED
-                if (interval == 0 || interval > 16)
-                    return false;
-#else
-                if (interval != 1)
-                    return false;
-#endif
-            } else {
-                // A packet of 1 to the largest the controller takes. Bulk packet sizes are 8, 16, 32
-                // or 64 at full speed and 512 at high speed (USB 2.0 5.8.3).
-                if (size == 0 || size > MIMUSB_MAX_ENDPOINT_BYTES)
-                    return false;
-                if (attributes == TUSB_XFER_BULK) {
-#if TUD_OPT_HIGH_SPEED
-                    if (size != 512)
-                        return false;
-#else
-                    if (size != 8 && size != 16 && size != 32 && size != 64)
-                        return false;
-#endif
-                }
-                // bInterval of an interrupt endpoint: 1 to 255 frames at full speed, an exponent 1 to
-                // 16 at high speed (9.6.6). A bulk endpoint's is not a polling interval.
-                if (attributes == TUSB_XFER_INTERRUPT) {
-                    if (interval == 0)
-                        return false;
-#if TUD_OPT_HIGH_SPEED
-                    if (interval > 16)
-                        return false;
-#endif
-                }
-            }
-            const uint32_t bit = in ? (1ul << (16 + number)) : (1ul << number);
-            if (alt_addresses & bit)
-                return false; // an address once in a setting
-            alt_addresses |= bit;
             mimusb_ep_info_t* info = &out->ep[in ? 1 : 0][number];
-            if (addresses & bit) {
-                // Seen before: in another setting of the same interface, or in another interface,
-                // which is not allowed. The controller opens a bulk or interrupt endpoint once for
-                // the whole configuration (generic.c), so its descriptor repeats as it was; an
-                // isochronous endpoint is activated with the descriptor of the setting selected, and
-                // its buffer is the largest of them.
-                if (info->interface != w.number || info->type != xfer)
-                    return false;
-                if (iso) {
-                    if (size > info->packet_size)
-                        info->packet_size = size;
-                } else if (info->packet_size != size || info->interval != interval ||
-                           info->attributes != attributes) {
-                    return false;
-                }
-                break;
+            if (info->kind == MIMUSB_EP_GENERIC) {
+                if (xfer == TUSB_XFER_ISOCHRONOUS && size > info->packet_size)
+                    info->packet_size = size;
+            } else {
+                info->kind = MIMUSB_EP_GENERIC;
+                info->type = xfer;
+                info->attributes = attributes;
+                info->interval = interval;
+                info->packet_size = size;
+                info->interface = w.number;
             }
-            addresses |= bit;
-            info->kind = MIMUSB_EP_GENERIC;
-            info->type = xfer;
-            info->attributes = attributes;
-            info->interval = interval;
-            info->packet_size = size;
-            info->interface = w.number;
             break;
         }
         default:
-            // Anything else is a class descriptor of the interface it follows, placed as given (a
-            // HID descriptor is one; the board does not read it).
-            if (!w.inside)
-                return false;
             break;
         }
         pos = (uint16_t)(pos + l);
     }
     if (w.inside && !finish_interface(&w, len, out))
         return false;
-    if (g.pending || g.left != 0)
-        return false; // an association whose interfaces are not all there
-    if (out->count == 0 || cfg[4] != out->count)
-        return false; // bNumInterfaces says what the walk found
+    if (out->count == 0)
+        return false;
 
-    // The BOS descriptor, if there is one (USB 3.2 9.6.2): a 5-byte header (bLength 5, type 0x0F,
-    // wTotalLength its own length, bNumDeviceCaps) and that many device capability descriptors, each
-    // at least 3 bytes (bLength, bDescriptorType 0x10, bDevCapabilityType) and inside the bytes. No
-    // capability is read beyond that. A host asks for a BOS only when bcdUSB is 0x0201 or more (USB
-    // 2.0 Link Power Management ECN; USB 3.2 9.6.2), so a BOS with a lower bcdUSB is a mistake.
-    if (c->bos.used) {
-        if (c->bos.recv != c->bos.total || c->bos.total < 5)
-            return false;
-        const uint8_t* b = c->bos_bytes;
-        const uint16_t blen = c->bos.total;
-        if (b[0] != 5 || b[1] != 0x0F || (uint16_t)(b[2] | (b[3] << 8)) != blen)
-            return false;
-        if ((uint16_t)(d[2] | (d[3] << 8)) < 0x0201)
-            return false;
-        uint16_t at = 5;
-        uint8_t caps = 0;
-        while (at < blen) {
-            const uint8_t cl = b[at];
-            if (cl < 3 || (uint32_t)at + cl > blen || b[at + 1] != 0x10)
-                return false;
-            at = (uint16_t)(at + cl);
-            if (++caps == 0)
-                return false; // 256 capabilities cannot be counted in a byte
-        }
-        if (caps != b[4])
-            return false;
-    }
-
-    // A string is a complete descriptor of its own length (9.6.7), unless the board makes it.
+    if (c->bos.used && c->bos.recv != c->bos.total)
+        return false;
     for (uint8_t i = 0; i < MIMUSB_MAX_STRINGS; i++) {
         const mimusb_string_t* s = &c->string[i];
         if (!s->d.used || s->from_id)
             continue;
-        const uint8_t* b = &c->string_pool[s->off];
-        if (s->d.recv != s->d.total || b[0] != s->d.total || b[1] != TUSB_DESC_STRING)
+        if (s->d.recv != s->d.total)
             return false;
     }
     return true;
@@ -374,7 +241,7 @@ const mimusb_ep_info_t* mimusb_active_endpoint(uint8_t address) {
 }
 
 uint16_t mimusb_active_generic_span(uint8_t iface) {
-    if (iface >= g_layout.count)
+    if (iface >= MIMUSB_MAX_INTERFACES)
         return 0;
     return g_layout.itf_span[iface];
 }

@@ -8,23 +8,17 @@
 #include "usb/descriptor_walker.hpp"
 
 #include <algorithm>
-#include <cstring>
-#include <map>
-#include <set>
+#include <vector>
 
 namespace mimusb::usb {
 
 namespace {
 
-constexpr std::uint8_t kTypeDevice = 1;
-constexpr std::uint8_t kTypeConfiguration = 2;
 constexpr std::uint8_t kTypeInterface = 4;
 constexpr std::uint8_t kTypeEndpoint = 5;
 constexpr std::uint8_t kTypeAssociation = 0x0B;
 constexpr std::uint8_t kTypeBos = 0x0F;
 constexpr std::uint8_t kTypeDeviceCapability = 0x10;
-// The BOS and the LPM ECN: a host asks for a BOS descriptor only from bcdUSB 0x0201 on.
-constexpr std::uint16_t kBcdUsbWithBos = 0x0201;
 
 mimusb_result refuse(ComposerError* error, mimusb_result result, const char* field,
                      const char* reason, std::uint32_t offset, std::uint32_t length) {
@@ -86,31 +80,6 @@ mimusb_result check_bos(const std::uint8_t* bos, const std::size_t length,
     return MIMUSB_OK;
 }
 
-namespace {
-
-// The byte of an endpoint descriptor (at `pos`) that a refusal of the endpoint checker is about,
-// from the field it names (the same checker serves a Node's endpoints, which have no bytes).
-std::uint32_t endpoint_byte(const char* field, const std::uint32_t pos) {
-    const auto ends_with = [&](const char* suffix) {
-        const std::size_t n = std::strlen(suffix);
-        const std::size_t m = field != nullptr ? std::strlen(field) : 0U;
-        return m >= n && std::strcmp(field + (m - n), suffix) == 0;
-    };
-    if (ends_with(".max_packet_size"))
-        return pos + 4U;
-    if (ends_with(".interval"))
-        return pos + 6U;
-    if (ends_with(".transfer_type") || ends_with(".sync_type"))
-        return pos + 3U;
-    if (ends_with(".refresh"))
-        return pos + 7U;
-    if (ends_with(".audio_form"))
-        return pos;
-    return pos + 2U; // the address
-}
-
-} // namespace
-
 mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t device_length,
                                const std::uint8_t* configuration,
                                const std::size_t configuration_length, const std::uint8_t* bos,
@@ -120,38 +89,16 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
     constexpr const char* kDevice = "descriptors.device";
     constexpr const char* kConfig = "descriptors.configuration";
 
-    // The device descriptor: 18 bytes, its own length and type, one configuration, a bcdUSB, a
-    // control endpoint size the controller works with (USB 2.0 9.6.1).
+    // Raw descriptor bytes: check only what the board and library need for memory bounds and
+    // endpoint discovery; leave USB 2.0 / USB 3.2 spec validation to the target OS.
     if (device == nullptr || device_length != 18U)
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                      "The device descriptor is 18 bytes (USB 2.0 9.6.1).", 0,
+        return refuse(error, MIMUSB_ERR_PARAM, kDevice, "The device descriptor is 18 bytes.", 0,
                       static_cast<std::uint32_t>(device_length));
-    if (device[0] != 18U)
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice, "bLength of the device descriptor is 18.",
-                      0, device[0]);
-    if (device[1] != kTypeDevice)
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                      "bDescriptorType of the device descriptor is 1.", 1, device[1]);
     out->bcd_usb = le16(&device[2]);
-    if (out->bcd_usb == 0U)
-        return refuse(error, MIMUSB_ERR_UNSET_FIELD, kDevice,
-                      "bcdUSB is required: nothing is filled in.", 2, 0);
-    const std::uint8_t ep0 = device[7];
-    if (lim.high_speed ? ep0 != 64U : (ep0 != 8U && ep0 != 16U && ep0 != 32U && ep0 != 64U))
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                      lim.high_speed
-                          ? "bMaxPacketSize0 is 64 on a high-speed board (USB 2.0 9.6.1)."
-                          : "bMaxPacketSize0 is 8, 16, 32 or 64 (USB 2.0 9.6.1).",
-                      7, ep0);
-    if (device[17] != 1U)
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                      "bNumConfigurations is 1: the board has one configuration.", 17, device[17]);
 
-    // The configuration descriptor: its own header (USB 2.0 9.6.3), the value the stack selects,
-    // the attribute bits (D7 set, D4..0 reserved and zero).
     if (configuration == nullptr || configuration_length < 9U)
         return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "The configuration descriptor has a 9-byte header (USB 2.0 9.6.3).", 0,
+                      "The configuration descriptor has at least a 9-byte header.", 0,
                       static_cast<std::uint32_t>(configuration_length));
     if (configuration_length > lim.max_config_bytes)
         return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
@@ -161,48 +108,16 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
                       static_cast<std::uint32_t>(configuration_length));
     const std::uint8_t* c = configuration;
     const auto total = static_cast<std::uint32_t>(configuration_length);
-    if (c[0] != 9U || c[1] != kTypeConfiguration)
+    if (c[0] < 9U || le16(&c[2]) > configuration_length)
         return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "The configuration descriptor starts with bLength 9 and type 2.",
-                      c[0] != 9U ? 0U : 1U, c[0] != 9U ? c[0] : c[1]);
-    if (le16(&c[2]) != configuration_length)
-        return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "wTotalLength is the length of all of the configuration descriptor.", 2,
-                      le16(&c[2]));
-    if (c[5] != 1U)
-        return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "bConfigurationValue is 1: the board selects its one configuration with it.",
-                      5, c[5]);
-    if ((c[7] & 0x80U) == 0U || (c[7] & 0x1FU) != 0U)
-        return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "bmAttributes has bit 7 set and bits 4..0 zero (USB 2.0 9.6.3).", 7, c[7]);
+                      "The configuration header bLength must be at least 9 and wTotalLength must "
+                      "fit within configuration_length.",
+                      c[0] < 9U ? 0U : 2U, c[0] < 9U ? c[0] : le16(&c[2]));
 
-    // The interfaces, their settings, their endpoints and the descriptors between them.
-    struct Owner {
-        std::uint8_t interface_number;
-        std::uint8_t attributes;
-        std::uint16_t max_packet_size;
-        std::uint8_t interval;
-    };
-    std::map<std::uint8_t, Owner> owners; // address -> the interface that has it, in any setting
-    std::set<std::uint8_t> setting_addresses;         // the addresses of the setting being walked
-    std::vector<std::uint8_t> settings;               // settings of each interface so far
-    std::uint8_t interface_number = 0, alternate = 0; // of the interface descriptor walked
+    std::vector<std::uint8_t> settings(lim.max_interfaces, 0U);
+    std::uint8_t interface_number = 0, alternate = 0;
     std::uint32_t pos = 9U;
-    bool inside = false;       // after an interface descriptor
-    std::uint8_t declared = 0; // bNumEndpoints of the interface
-    std::uint8_t seen = 0;
-    std::uint32_t itf_at = 0;
-    std::uint8_t group_first = 0, group_left = 0; // an association and the interfaces it names
-    bool group_pending = false;
-    const auto finish_interface = [&]() -> mimusb_result {
-        if (seen != declared)
-            return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                          "bNumEndpoints of an interface is not the number of endpoint "
-                          "descriptors that follow it; the number found is in length.",
-                          itf_at + 4U, seen);
-        return MIMUSB_OK;
-    };
+    bool inside = false;
     while (pos < total) {
         const std::uint8_t l = c[pos];
         if (l < 2U || pos + l > total)
@@ -211,201 +126,81 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
                           "configuration descriptor.",
                           pos, l);
         const std::uint8_t type = c[pos + 1U];
-        if ((type == kTypeInterface || type == kTypeAssociation) && inside) {
-            if (const mimusb_result r = finish_interface(); r != MIMUSB_OK)
-                return r;
+        if (type == kTypeInterface || type == kTypeAssociation)
             inside = false;
-        }
         switch (type) {
         case kTypeAssociation:
-            // 8 bytes; names the interfaces that follow it (Interface Association Descriptor ECN).
-            if (l != 8U || group_pending || group_left != 0U || c[pos + 3U] == 0U)
-                return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "An interface association descriptor is 8 bytes, names at least "
-                              "one interface, and does not come inside another.",
-                              pos, l);
-            group_first = c[pos + 2U];
-            group_left = c[pos + 3U];
-            group_pending = true;
-            if (group_first != out->interface_count)
-                return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "bFirstInterface of an association is the number of the interface "
-                              "that follows it; that number is in length.",
-                              pos + 2U, out->interface_count);
             break;
         case kTypeInterface: {
-            // 9.6.5: 9 bytes, the number is the index of the interface (0, 1, 2, ...), and its
-            // alternate settings follow its setting 0 as 1, 2, ... in order. Nothing comes between
-            // the settings of an interface (an association, in particular, does not).
-            if (l != 9U)
+            if (l < 9U)
                 return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "An interface descriptor is 9 bytes (USB 2.0 9.6.5).", pos, l);
+                              "An interface descriptor is at least 9 bytes.", pos, l);
             const std::uint8_t number = c[pos + 2U];
             const std::uint8_t alt = c[pos + 3U];
+            if (number >= lim.max_interfaces)
+                return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
+                              "The interface number exceeds the board's maximum interfaces "
+                              "(mimusb_board_limits.max_interfaces_any).",
+                              static_cast<std::uint32_t>(lim.max_interfaces),
+                              static_cast<std::uint32_t>(number) + 1U);
             if (alt == 0U) {
-                if (number != out->interface_count)
-                    return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                                  "Interface numbers are 0, 1, 2, ... in order; the number "
-                                  "expected is in length.",
-                                  pos + 2U, out->interface_count);
-                if (out->interface_count >= lim.max_interfaces)
-                    return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
-                                  "The interfaces exceed the board's maximum interfaces "
-                                  "(mimusb_board_limits.max_interfaces_any).",
-                                  static_cast<std::uint32_t>(lim.max_interfaces),
-                                  out->interface_count + 1U);
-                if (group_left != 0U)
-                    --group_left;
-                group_pending = false;
-                ++out->interface_count;
-                settings.push_back(1U);
+                if (settings[number] == 0U)
+                    ++out->interface_count;
+                settings[number] = 1U;
             } else {
-                if (out->interface_count == 0U || number != out->interface_count - 1U ||
-                    group_pending)
+                if (settings[number] == 0U || settings[number] == 255U)
                     return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                                  "An alternate setting follows the setting before it of the "
-                                  "same interface, with nothing between them; the number of the "
-                                  "interface expected is in length.",
-                                  pos + 2U,
-                                  out->interface_count == 0U ? 0U : out->interface_count - 1U);
-                if (alt != settings[number] || settings[number] == 255U)
-                    return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                                  "The alternate settings of an interface are 0, 1, 2, ... in "
-                                  "order; the setting expected is in length.",
-                                  pos + 3U, settings[number]);
+                                  "An alternate setting requires setting 0 of the same interface "
+                                  "first (and at most 255 settings).",
+                                  pos + 3U, alt);
                 ++settings[number];
             }
             inside = true;
-            declared = c[pos + 4U];
-            seen = 0;
-            itf_at = pos;
             interface_number = number;
             alternate = alt;
-            setting_addresses.clear();
             break;
         }
         case kTypeEndpoint: {
-            // 7 bytes, or 9 with the bRefresh and bSynchAddress of an audio-class endpoint; the
-            // board reads no class, and the two bytes are served as given.
-            if (!inside || (l != 7U && l != 9U) || seen >= declared)
+            if (!inside || l < 7U)
                 return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "An endpoint descriptor is 7 bytes (9 for the audio-class form) "
-                              "and follows the interface that announced it (bNumEndpoints).",
+                              "An endpoint descriptor is at least 7 bytes and follows an "
+                              "interface descriptor.",
                               pos, l);
-            ++seen;
+            const std::uint8_t address = c[pos + 2U];
+            const std::uint8_t number = address & 0x0FU;
             const std::uint8_t attributes = c[pos + 3U];
             const std::uint8_t xfer = attributes & 0x03U;
-            mimusb_usb_endpoint ep{};
-            ep.address = c[pos + 2U];
-            ep.interval = c[pos + 6U];
-            ep.max_packet_size = le16(&c[pos + 4U]);
-            // The audio-class form's two bytes are served as given, and what follows the common
-            // fields is the one checker of an endpoint (check_endpoint_shape), which a Node's
-            // endpoints go through too.
-            ep.audio_form = l == 9U ? 1U : 0U;
-            if (l == 9U) {
-                ep.refresh = c[pos + 7U];
-                ep.synch_address = c[pos + 8U];
-            }
-            if (xfer == MIMUSB_TRANSFER_ISOCHRONOUS) {
-                // 5.6.3, 9.6.6: bits 5..2 of bmAttributes are the synchronization and usage type
-                // and bits 7..6 are reserved.
-                if ((attributes & 0xC0U) != 0U)
-                    return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                                  "Bits 7..6 of bmAttributes are reserved and zero (USB 2.0 "
-                                  "9.6.6).",
-                                  pos + 3U, attributes);
-                ep.transfer_type = xfer;
-                ep.sync_type = static_cast<std::uint8_t>((attributes >> 2U) & 0x03U);
-                ep.usage_type = static_cast<std::uint8_t>((attributes >> 4U) & 0x03U);
-                ComposerError shape;
-                if (check_endpoint_shape(ep, lim, 0, &shape) != MIMUSB_OK)
-                    return refuse(error, shape.result, kConfig, shape.reason,
-                                  endpoint_byte(shape.field, pos), shape.offset);
-            } else {
-                if (attributes != MIMUSB_TRANSFER_BULK && attributes != MIMUSB_TRANSFER_INTERRUPT)
-                    return refuse(error, MIMUSB_ERR_UNSUPPORTED, kConfig,
-                                  "bmAttributes of an endpoint is 1 (isochronous, with the "
-                                  "synchronization bits), 2 (bulk) or 3 (interrupt).",
-                                  pos + 3U, attributes);
-                ep.transfer_type = attributes;
-                ComposerError shape;
-                if (check_endpoint_shape(ep, lim, 0, &shape) != MIMUSB_OK) {
-                    // The rule that was broken, at the place in the caller's bytes.
-                    return refuse(error, shape.result, kConfig, shape.reason, pos + 2U,
-                                  shape.offset);
-                }
-            }
-            if (!setting_addresses.insert(ep.address).second)
-                return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "Two endpoints of one setting use the same address; the address "
-                              "is in length.",
-                              pos + 2U, ep.address);
-            const auto owner = owners.find(ep.address);
-            if (owner == owners.end()) {
-                owners.emplace(ep.address, Owner{interface_number, attributes, ep.max_packet_size,
-                                                 ep.interval});
-            } else {
-                // Seen: in another setting of the same interface, which is how the settings share
-                // an endpoint, or in another interface, which is not allowed. The board opens a
-                // bulk or interrupt endpoint once for the whole configuration, so it is the same
-                // in every setting; an isochronous endpoint is started with the descriptor of the
-                // setting selected, so its packet size may differ.
-                const bool iso = xfer == MIMUSB_TRANSFER_ISOCHRONOUS;
-                const bool same_type = (owner->second.attributes & 0x03U) == xfer;
-                if (owner->second.interface_number != interface_number || !same_type ||
-                    (!iso && (owner->second.attributes != attributes ||
-                              owner->second.max_packet_size != ep.max_packet_size ||
-                              owner->second.interval != ep.interval)))
-                    return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                                  "An address is used again only by the same interface in another "
-                                  "setting, with the same type, and, for a bulk or interrupt "
-                                  "endpoint, the same descriptor; the address is in length.",
-                                  pos + 2U, ep.address);
-            }
-            out->endpoints.push_back(WalkedEndpoint{ep.address, xfer, ep.interval,
-                                                    ep.max_packet_size, interface_number, alternate,
-                                                    pos});
+            const std::uint16_t max_packet_size = le16(&c[pos + 4U]);
+            const std::uint8_t interval = c[pos + 6U];
+            if (number == 0U || number > lim.max_endpoint_number)
+                return refuse(
+                    error, MIMUSB_ERR_OVERFLOW, kConfig,
+                    "Endpoint number must be 1 to mimusb_board_limits.max_endpoint_number.",
+                    static_cast<std::uint32_t>(lim.max_endpoint_number), number);
+            const std::size_t max_pkt = std::max(lim.max_transfer_bytes, lim.max_endpoint_bytes);
+            if (max_packet_size == 0U || max_packet_size > max_pkt)
+                return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
+                              "Endpoint max_packet_size must be 1 to the board's transfer limit.",
+                              static_cast<std::uint32_t>(max_pkt), max_packet_size);
+            out->endpoints.push_back(WalkedEndpoint{address, xfer, interval, max_packet_size,
+                                                    interface_number, alternate, pos});
             break;
         }
         default:
-            // A class descriptor of the interface it follows, as given.
-            if (!inside)
-                return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                              "A descriptor that is not an interface, endpoint or association "
-                              "descriptor belongs to an interface and follows its descriptor.",
-                              pos, type);
             break;
         }
         pos += l;
     }
-    if (inside) {
-        if (const mimusb_result r = finish_interface(); r != MIMUSB_OK)
-            return r;
-    }
-    if (group_pending || group_left != 0U)
-        return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "An interface association names interfaces that are not all there.", total,
-                      group_left);
     if (out->interface_count == 0U)
         return refuse(error, MIMUSB_ERR_PARAM, kConfig, "The configuration has no interface.", 9,
                       0);
-    if (c[4] != out->interface_count)
-        return refuse(error, MIMUSB_ERR_PARAM, kConfig,
-                      "bNumInterfaces is not the number of interfaces the configuration holds; "
-                      "the number found is in length.",
-                      4, out->interface_count);
 
-    if (bos != nullptr) {
-        if (const mimusb_result r = check_bos(bos, bos_length, lim, "descriptors.bos", error);
-            r != MIMUSB_OK)
-            return r;
-        if (out->bcd_usb < kBcdUsbWithBos)
-            return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                          "A BOS descriptor needs bcdUSB 0x0201 or more: a host asks for one only "
-                          "then (USB 2.0 Link Power Management ECN, USB 3.2 9.6.2).",
-                          2, out->bcd_usb);
-    }
+    if (bos != nullptr && bos_length > lim.max_bos_bytes)
+        return refuse(error, MIMUSB_ERR_OVERFLOW, "descriptors.bos",
+                      "The BOS descriptor is longer than the board holds "
+                      "(mimusb_board_limits.max_bos_bytes).",
+                      static_cast<std::uint32_t>(lim.max_bos_bytes),
+                      static_cast<std::uint32_t>(bos_length));
     return MIMUSB_OK;
 }
 

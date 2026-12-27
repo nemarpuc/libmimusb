@@ -681,7 +681,7 @@ static bool set_interface(uint8_t rhport, tusb_control_request_t const* request)
     const uint8_t itf = (uint8_t)(request->wIndex & 0xFF);
     const uint8_t alt = (uint8_t)(request->wValue & 0xFF);
     const mimusb_layout_t* layout = mimusb_active_layout();
-    if (request->wIndex > 0xFF || request->wValue > 0xFF || itf >= layout->count ||
+    if (request->wIndex > 0xFF || request->wValue > 0xFF || itf >= MIMUSB_MAX_INTERFACES ||
         alt >= layout->itf_alts[itf]) {
         dcd_edpt_stall(rhport, 0x00);
         dcd_edpt_stall(rhport, 0x80);

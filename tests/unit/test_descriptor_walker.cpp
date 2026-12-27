@@ -115,61 +115,64 @@ void test_device_refused() {
     d.pop_back();
     MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 0U && e.length == 17U &&
                  std::strcmp(e.field, "descriptors.device") == 0);
-    d = device_bytes();
-    d[0] = 17;
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 0U);
-    d = device_bytes();
-    d[1] = 2;
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 1U);
-    d = device_bytes(0);
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_UNSET_FIELD && e.offset == 2U);
-    d = device_bytes();
-    d[7] = 63;
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 7U);
-    d[7] = 8; // full speed takes 8
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_OK);
-    MIMUSB_CHECK(walk(d, c, nullptr, &e, nullptr, true) == MIMUSB_ERR_PARAM && e.offset == 7U);
-    d = device_bytes();
-    d[17] = 2;
-    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 17U);
     WalkedDescriptors w;
     MIMUSB_CHECK(mimusb::usb::walk_descriptors(nullptr, 0, c.data(), c.size(), nullptr, 0, limits(),
                                                &w, &e) == MIMUSB_ERR_PARAM &&
                  e.offset == 0U);
+    // USB 2.0 spec anomalies in raw bytes are passed through to the target OS.
+    d = device_bytes(0);
+    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_OK);
+    d = device_bytes();
+    d[7] = 12;
+    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_OK);
+    d = device_bytes();
+    d[17] = 2;
+    MIMUSB_CHECK(walk(d, c, nullptr, &e) == MIMUSB_OK);
 }
 
 void test_configuration_refused() {
     ComposerError e;
-    // The header.
-    config_refused(0, 8, MIMUSB_ERR_PARAM, 0);
-    config_refused(1, 3, MIMUSB_ERR_PARAM, 1);
-    config_refused(2, 33, MIMUSB_ERR_PARAM, 2); // wTotalLength
-    config_refused(2, 31, MIMUSB_ERR_PARAM, 2);
-    config_refused(4, 2, MIMUSB_ERR_PARAM, 4);    // bNumInterfaces
-    config_refused(5, 2, MIMUSB_ERR_PARAM, 5);    // bConfigurationValue
-    config_refused(7, 0x00, MIMUSB_ERR_PARAM, 7); // D7 clear
-    config_refused(7, 0x81, MIMUSB_ERR_PARAM, 7); // reserved bits
-    // The interface.
-    config_refused(9, 8, MIMUSB_ERR_PARAM, 9);   // bLength
-    config_refused(11, 1, MIMUSB_ERR_PARAM, 11); // number must be 0
-    config_refused(12, 1, MIMUSB_ERR_PARAM, 11); // an alternate setting with no setting 0 before it
-    config_refused(13, 1, MIMUSB_ERR_PARAM,
-                   25); // one declared: the second endpoint is one too many
-    config_refused(13, 3, MIMUSB_ERR_PARAM, 13); // three declared, two follow (at the interface)
-    // The endpoints.
-    config_refused(18, 6, MIMUSB_ERR_PARAM, 18);       // bLength of an endpoint
-    config_refused(20, 0x91, MIMUSB_ERR_PARAM, 20);    // bits 6..4
-    config_refused(20, 0x80, MIMUSB_ERR_PARAM, 20);    // number 0
-    config_refused(20, 0x88, MIMUSB_ERR_OVERFLOW, 20); // above the controller
-    config_refused(20, 0x01, MIMUSB_ERR_PARAM, 27);    // the second endpoint reuses the address
-    config_refused(21, 1, MIMUSB_ERR_UNSUPPORTED, 21); // isochronous
-    config_refused(21, 0, MIMUSB_ERR_UNSUPPORTED, 21); // control
-    config_refused(22, 63, MIMUSB_ERR_PARAM, 20);      // bulk packet size
-    config_refused(22, 0, MIMUSB_ERR_UNSET_FIELD, 20); // zero packet size
-    // A descriptor that does not fit, and one with nothing to hold it.
+    // Header bounds.
+    config_refused(0, 8, MIMUSB_ERR_PARAM, 0);  // bLength < 9
+    config_refused(2, 33, MIMUSB_ERR_PARAM, 2); // wTotalLength > configuration_length
+    // Interface bounds.
+    config_refused(9, 8, MIMUSB_ERR_PARAM, 9);   // bLength < 9
+    config_refused(12, 1, MIMUSB_ERR_PARAM, 12); // alt != 0 with no setting 0 before it
+    // Endpoint bounds.
+    config_refused(18, 6, MIMUSB_ERR_PARAM, 18);      // bLength < 7
+    config_refused(20, 0x80, MIMUSB_ERR_OVERFLOW, 7); // EP number 0
+    config_refused(20, 0x88, MIMUSB_ERR_OVERFLOW, 7); // EP number > max_endpoint_number
+    config_refused(22, 0, MIMUSB_ERR_OVERFLOW, 512);  // zero packet size
+    // USB 2.0 spec anomalies in raw bytes are passed through to the target OS.
     {
         Bytes c = config_bytes();
-        c[25] = 9; // the last endpoint claims 9 bytes: past the end
+        c[5] = 2; // bConfigurationValue = 2
+        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_OK);
+        c = config_bytes();
+        c[7] = 0x00; // bmAttributes bit 7 clear
+        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_OK);
+        c = config_bytes();
+        c[22] = 63; // non-standard FS bulk packet size
+        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_OK);
+        c = config_bytes();
+        c[21] = 3;
+        c[22] = 16;
+        c[24] = 0; // interrupt bInterval = 0
+        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_OK);
+        // Non-contiguous interface numbers (IF 0 and IF 2).
+        c = config_bytes();
+        const Bytes second = {9, 4, 2, 0, 0, 0xFF, 1, 2, 0};
+        c.insert(c.end(), second.begin(), second.end());
+        c[2] = static_cast<std::uint8_t>(c.size());
+        c[4] = 2;
+        WalkedDescriptors w;
+        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e, &w) == MIMUSB_OK &&
+                     w.interface_count == 2U);
+    }
+    // Truncated, empty, or overflowing descriptors are still refused.
+    {
+        Bytes c = config_bytes();
+        c[25] = 9; // past the end
         MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 25U);
         c = config_bytes();
         c[25] = 1; // bLength below 2
@@ -184,26 +187,6 @@ void test_configuration_refused() {
         c = config_bytes();
         c.resize(8); // not even the header
         MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 0U);
-    }
-    // Interface numbers 0, 1, 2 ...; a second interface that jumps to 2.
-    {
-        Bytes c = config_bytes();
-        const Bytes second = {9, 4, 2, 0, 0, 0xFF, 1, 2, 0};
-        c.insert(c.end(), second.begin(), second.end());
-        c[2] = static_cast<std::uint8_t>(c.size());
-        c[4] = 2;
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 34U &&
-                     e.length == 1U);
-    }
-    // An interval of an interrupt endpoint, and the totals of the board.
-    {
-        Bytes c = config_bytes();
-        c[21] = 3;
-        c[22] = 16;
-        c[24] = 0; // bInterval missing
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_UNSET_FIELD);
-        c[24] = 4;
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_OK);
         ComposerLimits l = limits();
         l.max_interfaces = 0;
         Bytes d = device_bytes();
@@ -216,19 +199,6 @@ void test_configuration_refused() {
         MIMUSB_CHECK(mimusb::usb::walk_descriptors(d.data(), d.size(), ok.data(), ok.size(),
                                                    nullptr, 0, l, &w, &e) == MIMUSB_ERR_OVERFLOW &&
                      e.offset == 31U && e.length == 32U);
-    }
-    // An association that names interfaces that are not there, or not the next one.
-    {
-        Bytes c = {9,    2, 0, 0, 1, 1, 0, 0x80, 50, 8,    0x0B, 0, 2,
-                   0xFF, 1, 2, 0, 9, 4, 0, 0,    0,  0xFF, 1,    2, 0};
-        c[2] = static_cast<std::uint8_t>(c.size());
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM &&
-                     e.offset == c.size());
-        c[11] = 1; // bFirstInterface is not the next interface
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 11U);
-        c[11] = 0;
-        c[12] = 0; // names none
-        MIMUSB_CHECK(walk(device_bytes(), c, nullptr, &e) == MIMUSB_ERR_PARAM && e.offset == 9U);
     }
 }
 
@@ -271,90 +241,30 @@ void test_alternate_settings_and_isochronous() {
                  w.endpoints[0].max_packet_size == 192U && w.endpoints[0].interface_number == 0U);
     MIMUSB_CHECK(w.endpoints[1].alternate_setting == 2U && w.endpoints[1].max_packet_size == 384U);
 
-    // A board without isochronous endpoints says so, at the attributes byte.
+    // Setting 0 must precede alternate settings of an interface.
     {
         Bytes c = streaming_config();
-        c[2] = static_cast<std::uint8_t>(c.size());
-        const Bytes d = device_bytes();
-        MIMUSB_CHECK(mimusb::usb::walk_descriptors(d.data(), d.size(), c.data(), c.size(), nullptr,
-                                                   0, limits(), &w, &e) == MIMUSB_ERR_UNSUPPORTED &&
-                     e.offset == 30U);
+        c[20] = 1; // alternate setting of interface 1, which has no setting 0
+        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 21U);
     }
-    // The settings come in order, with nothing between them, after setting 0.
+    // Packet size bounds: 1..max_transfer_bytes.
     {
         Bytes c = streaming_config();
-        c[39] = 3; // setting 2 named 3
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 39U && e.length == 2U);
-        c = streaming_config();
-        c[21] = 2; // setting 1 named 2
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 21U && e.length == 1U);
-        c = streaming_config();
-        c[20] = 1; // an alternate setting of an interface that is not the last one
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 20U);
-    }
-    // An isochronous endpoint: the bits it may carry, its size and its interval.
-    {
-        Bytes c = streaming_config();
-        c[30] = 0x45; // bits 7..6 are reserved
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 30U);
-        c = streaming_config();
         c[31] = 0xFF;
-        c[32] = 0x03; // 1023 is the most at full speed
+        c[32] = 0x03; // 1023 fits max_transfer_bytes
         MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_OK);
-        c[32] = 0x04; // 1024 is not
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_OVERFLOW && e.offset == 31U);
-        MIMUSB_CHECK(walk_iso(c, &e, &w, true) == MIMUSB_ERR_OVERFLOW); // the board's frame, 1023
+        c[32] = 0x04; // 1024 exceeds max_transfer_bytes
+        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_OVERFLOW);
         c = streaming_config();
         c[31] = 0;
-        c[32] = 0; // zero
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_OVERFLOW && e.offset == 31U);
-        c = streaming_config();
-        c[33] = 2; // bInterval is 1 at full speed
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 33U);
-        MIMUSB_CHECK(walk_iso(c, &e, &w, true) == MIMUSB_OK); // 1 to 16 (an exponent) at high speed
-        c[33] = 17;
-        MIMUSB_CHECK(walk_iso(c, &e, &w, true) == MIMUSB_ERR_PARAM && e.offset == 33U);
+        c[32] = 0; // zero packet size
+        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_OVERFLOW);
     }
-    // An address comes again only in the same interface, as the same type; a bulk or interrupt
-    // endpoint with the same descriptor.
-    {
-        Bytes c = streaming_config();
-        c[47] = 0x82; // the endpoint of setting 2 is another one: fine
-        MIMUSB_CHECK(walk_iso(c, &e, &w) == MIMUSB_OK && w.endpoints.size() == 2U);
-        c = streaming_config();
-        c[48] = 0x02; // the address 0x81 comes again as a bulk endpoint: another type
-        MIMUSB_CHECK(walk_iso(c, &e) != MIMUSB_OK);
-    }
-    {
-        // Two bulk settings sharing an endpoint: the same descriptor is accepted, another size is
-        // not.
-        Bytes c = {9, 2,  0, 0, 1, 1, 0, 0x80, 50, 9,    4, 0, 0, 1, 0xFF, 1,    2, 0,  7, 5, 0x81,
-                   2, 64, 0, 0, 9, 4, 0, 1,    1,  0xFF, 1, 2, 0, 7, 5,    0x81, 2, 64, 0, 0};
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_OK);
-        c[36] = 32;
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM);
-        // A setting twice in one setting is the same address twice.
-        c = {9, 2, 0, 0, 1,    1, 0,  0x80, 50, 9, 4, 0,    0, 2,  0xFF, 1,
-             2, 0, 7, 5, 0x81, 2, 64, 0,    0,  7, 5, 0x81, 2, 64, 0,    0};
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM && e.offset == 27U);
-    }
-    // Another interface may not use an address a setting of the first has.
-    {
-        Bytes c = streaming_config();
-        const Bytes second = {9, 4, 1, 0, 1, 0xFF, 1, 2, 0, 7, 5, 0x81, 2, 64, 0, 0};
-        c.insert(c.end(), second.begin(), second.end());
-        c[4] = 2;
-        MIMUSB_CHECK(walk_iso(c, &e) == MIMUSB_ERR_PARAM);
-    }
-    // A bulk endpoint may carry the 9-byte form too (a MIDI streaming endpoint is one); 8 is no
-    // form.
+    // 9-byte audio/MIDI endpoint form accepted.
     {
         Bytes c = {9,    2, 0, 0, 1, 1, 0,    0x80, 50, 9, 4, 0, 0, 1,
                    0x01, 3, 0, 0, 9, 5, 0x01, 2,    64, 0, 0, 0, 0};
         MIMUSB_CHECK(walk_iso(c, &e, &w) == MIMUSB_OK && w.endpoints.size() == 1U);
-        c[18] = 8;
-        c.resize(26);
-        MIMUSB_CHECK(walk_iso(c, &e, &w) == MIMUSB_ERR_PARAM && e.offset == 18U);
     }
 }
 
@@ -362,29 +272,10 @@ void test_bos() {
     ComposerError e;
     const Bytes c = config_bytes();
     const Bytes good = bos_bytes();
-    // A BOS needs bcdUSB 0x0201 or more.
-    MIMUSB_CHECK(walk(device_bytes(0x0200), c, &good, &e) == MIMUSB_ERR_PARAM && e.offset == 2U &&
-                 std::strcmp(e.field, "descriptors.device") == 0);
-    MIMUSB_CHECK(walk(device_bytes(0x0110), c, &good, &e) == MIMUSB_ERR_PARAM);
-    // Each way the descriptor fails to hold together, with the offset it names.
-    const struct {
-        std::size_t at;
-        std::uint8_t value;
-    } mistakes[] = {{0, 4}, {1, 0x10}, {2, 11}, {2, 13}, {4, 0}, {4, 2}, {5, 2}, {5, 8}, {6, 0x0F}};
-    for (const auto& m : mistakes) {
-        Bytes b = good;
-        b[m.at] = m.value;
-        MIMUSB_CHECK(walk(device_bytes(), c, &b, &e) == MIMUSB_ERR_PARAM &&
-                     std::strcmp(e.field, "descriptors.bos") == 0);
-        MIMUSB_CHECK(
-            e.offset ==
-            (m.at == 0 || m.at == 1 || m.at == 2 || m.at == 4 ? m.at : 5 + (m.at == 6 ? 1 : 0)));
-    }
-    // Only a header; only part of one; too long for the board.
+    // Raw walk_descriptors only enforces max_bos_bytes; spec checks belong to check_bos.
+    MIMUSB_CHECK(walk(device_bytes(0x0200), c, &good, &e) == MIMUSB_OK);
     const Bytes empty = {5, 0x0F, 5, 0, 0};
     MIMUSB_CHECK(walk(device_bytes(), c, &empty, &e) == MIMUSB_OK);
-    const Bytes short_header = {5, 0x0F, 4, 0};
-    MIMUSB_CHECK(walk(device_bytes(), c, &short_header, &e) == MIMUSB_ERR_PARAM && e.offset == 0U);
     Bytes big(65, 0);
     big[0] = 5;
     big[1] = 0x0F;
@@ -394,11 +285,22 @@ void test_bos() {
     big[6] = 0x10;
     MIMUSB_CHECK(walk(device_bytes(), c, &big, &e) == MIMUSB_ERR_OVERFLOW && e.offset == 64U &&
                  e.length == 65U);
-    // check_bos on its own, with the caller's field.
+    // check_bos (used by composed devices) still enforces USB 3.2 9.6.2 structure.
     MIMUSB_CHECK(mimusb::usb::check_bos(good.data(), good.size(), limits(), "bos", &e) ==
                  MIMUSB_OK);
     MIMUSB_CHECK(mimusb::usb::check_bos(nullptr, 0, limits(), "bos", &e) == MIMUSB_ERR_PARAM &&
                  std::strcmp(e.field, "bos") == 0);
+    const struct {
+        std::size_t at;
+        std::uint8_t value;
+    } mistakes[] = {{0, 4}, {1, 0x10}, {2, 11}, {2, 13}, {4, 0}, {4, 2}, {5, 2}, {5, 8}, {6, 0x0F}};
+    for (const auto& m : mistakes) {
+        Bytes b = good;
+        b[m.at] = m.value;
+        MIMUSB_CHECK(mimusb::usb::check_bos(b.data(), b.size(), limits(), "bos", &e) ==
+                         MIMUSB_ERR_PARAM &&
+                     std::strcmp(e.field, "bos") == 0);
+    }
 }
 
 } // namespace

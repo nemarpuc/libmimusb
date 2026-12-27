@@ -1665,31 +1665,12 @@ static void test_commit_walk(void) {
     assert(g_connects == 1);
     g_disconnects = g_connects = 0;
 
-    // the device descriptor: 18 bytes (USB 2.0 9.6.1), its own bLength and type, one configuration,
-    // a control endpoint size the controller works with, a bcdUSB
+    // the device descriptor: 18 bytes, complete, and present
     {
         uint8_t d[19];
         make_device(d);
         d[18] = 0;
         expect_refused(commit_raw(d, 17, &c)); // 17 bytes
-        make_device(d);
-        d[0] = 17;
-        expect_refused(commit_raw(d, 18, &c));
-        make_device(d);
-        d[1] = TUSB_DESC_CONFIGURATION;
-        expect_refused(commit_raw(d, 18, &c));
-        make_device(d);
-        d[17] = 2;
-        expect_refused(commit_raw(d, 18, &c));
-        make_device(d);
-        d[2] = d[3] = 0;
-        expect_refused(commit_raw(d, 18, &c));
-        static const uint8_t bad_ep0[] = {0, 7, 48, 128};
-        for (size_t i = 0; i < sizeof(bad_ep0); i++) {
-            make_device(d);
-            d[7] = bad_ep0[i];
-            expect_refused(commit_raw(d, 18, &c));
-        }
         // announced longer than the 18 bytes the board holds: refused when it is announced
         assert(desc_reset() == 1);
         expect_nak(desc_begin_raw(MIMUSB_DESC_DEVICE, 0, 0, 19, 0), MIMUSB_NAK_OVERFLOW);
@@ -1709,38 +1690,26 @@ static void test_commit_walk(void) {
         // the detach before the first of them, serves no configuration.
         assert(g_connects == 0 && g_disconnects == 0);
         assert(mimusb_active_interfaces() == 0);
+        // USB 2.0 spec anomalies in raw device bytes are passed through to the target OS.
+        make_device(d);
+        d[2] = d[3] = 0;
+        assert(commit_raw(d, 18, &c) == 1);
+        make_device(d);
+        d[7] = 12;
+        assert(commit_raw(d, 18, &c) == 1);
+        make_device(d);
+        d[17] = 2;
+        assert(commit_raw(d, 18, &c) == 1);
     }
 
-    // the configuration descriptor: its own header, wTotalLength, one configuration, attributes
+    // the configuration descriptor: header bounds, descriptor bounds, and at least one interface
     {
         tcfg_t t = c;
-        t.b[0] = 8;
+        t.b[0] = 8; // bLength < 9
         expect_refused(commit_raw(NULL, 0, &t));
         t = c;
-        t.b[1] = TUSB_DESC_INTERFACE;
+        t.b[2]++; // wTotalLength > blob length
         expect_refused(commit_raw(NULL, 0, &t));
-        t = c;
-        t.b[2]++; // wTotalLength is not the length of the blob
-        expect_refused(commit_raw(NULL, 0, &t));
-        t = c;
-        t.b[2]--;
-        expect_refused(commit_raw(NULL, 0, &t));
-        t = c;
-        t.b[4] = 2; // bNumInterfaces says two, the walk finds one
-        expect_refused(commit_raw(NULL, 0, &t));
-        static const uint8_t bad_value[] = {0, 2, 255};
-        for (size_t i = 0; i < sizeof(bad_value); i++) {
-            t = c;
-            t.b[5] = bad_value[i]; // the stack maps SET_CONFIGURATION(1) to the one configuration
-            expect_refused(commit_raw(NULL, 0, &t));
-        }
-        static const uint8_t bad_attr[] = {0x00, 0x20, 0x81,
-                                           0x9F}; // D7 clear, or D4..0 set (9.6.3)
-        for (size_t i = 0; i < sizeof(bad_attr); i++) {
-            t = c;
-            t.b[7] = bad_attr[i];
-            expect_refused(commit_raw(NULL, 0, &t));
-        }
         // a configuration with no interface
         cfg_open(&t);
         cfg_close(&t);
@@ -1759,45 +1728,29 @@ static void test_commit_walk(void) {
         t.n -= 3;
         put_u16(&t.b[2], (uint16_t)t.n); // the last endpoint descriptor is truncated
         expect_refused(commit_raw(NULL, 0, &t));
-        // an interface association descriptor names the interfaces that follow it: this one names
-        // two and one follows
-        cfg_open(&t);
-        {
-            const uint8_t iad[8] = {8, 0x0B, 0, 2, 3, 0, 0, 0};
-            memcpy(t.b + t.n, iad, 8);
-            t.n += 8;
-        }
-        cfg_hid_interface(&t, 0, 1, rd);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
         // a configuration too long for the board is refused when it is announced
         assert(desc_reset() == 1);
         expect_nak(desc_begin_raw(MIMUSB_DESC_CONFIGURATION, 0, 0, MIMUSB_MAX_CONFIG_BYTES + 1, 0),
                    MIMUSB_NAK_OVERFLOW);
+        // USB 2.0 spec anomalies in config header are passed through.
+        t = c;
+        t.b[5] = 2;
+        assert(commit_raw(NULL, 0, &t) == 1);
+        t = c;
+        t.b[7] = 0x00;
+        assert(commit_raw(NULL, 0, &t) == 1);
     }
 
-    // interface numbers: 0, 1, 2, ... in order, alternate setting 0 only
+    // interface bounds: number < MIMUSB_MAX_INTERFACES, alt != 0 requires alt == 0 first
     {
         tcfg_t t;
-        cfg_open(&t); // 0 then 2: a gap
+        cfg_open(&t); // 0 and 2: non-contiguous interface numbers are accepted
         cfg_hid_interface(&t, 0, 1, rd);
         cfg_hid_interface(&t, 2, 2, rd);
         cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // 1 then 0: out of order
-        cfg_hid_interface(&t, 1, 1, rd);
-        cfg_hid_interface(&t, 0, 2, rd);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // 0 then 0: twice
-        cfg_hid_interface(&t, 0, 1, rd);
-        cfg_hid_interface(&t, 0, 2, rd);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // starting at 1
-        cfg_hid_interface(&t, 1, 1, rd);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
+        assert(commit_raw(NULL, 0, &t) == 1);
+        assert(mimusb_active_layout()->count == 2);
+        assert(mimusb_active_generic_span(2) > 0);
         cfg_open(&t); // 0 and 1
         cfg_hid_interface(&t, 0, 1, rd);
         cfg_hid_interface(&t, 1, 2, rd);
@@ -1806,14 +1759,13 @@ static void test_commit_walk(void) {
     }
     {
         tcfg_t t;
-        cfg_open(&t); // an alternate setting
+        cfg_open(&t); // alt != 0 with no setting 0 before it
         cfg_interface(&t, 0, 1, 1, 0x03);
         cfg_hid(&t, rd);
         cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 1);
         cfg_close(&t);
         expect_refused(commit_raw(NULL, 0, &t));
-        // Alternate settings: 0, 1, 2, ... in order after setting 0, with nothing between them. A
-        // bulk or interrupt endpoint that two settings name is the same in both.
+        // Alternate settings after setting 0.
         cfg_open(&t);
         cfg_interface(&t, 0, 0, 1, 0xFF);
         cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 64, 0);
@@ -1831,34 +1783,6 @@ static void test_commit_walk(void) {
         // the span of an interface takes its settings (TinyUSB opens once per interface)
         assert(mimusb_active_generic_span(0) == 9 + 7 + 9 + 7);
         assert(mimusb_active_generic_span(1) == 9 + 9 + 7);
-        cfg_open(&t); // setting 2 without 1
-        cfg_interface(&t, 0, 0, 0, 0xFF);
-        cfg_interface(&t, 0, 2, 0, 0xFF);
-        t.interfaces--;
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // the endpoint again with another size
-        cfg_interface(&t, 0, 0, 1, 0xFF);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_interface(&t, 0, 1, 1, 0xFF);
-        t.interfaces--;
-        cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 32, 0);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // the address of another interface
-        cfg_interface(&t, 0, 0, 1, 0xFF);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_interface(&t, 1, 0, 1, 0xFF);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // an isochronous endpoint on a board that has none
-        cfg_interface(&t, 0, 0, 0, 0xFF);
-        cfg_interface(&t, 0, 1, 1, 0xFF);
-        t.interfaces--;
-        cfg_endpoint(&t, 0x81, TUSB_XFER_ISOCHRONOUS, 64, 1);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
         // The board reads no class: an interface of any class, with or without class descriptors,
         // is the caller's.
         static const uint8_t classes[] = {0x00, 0x02, 0x03, 0x08, 0xFF};
@@ -1878,8 +1802,7 @@ static void test_commit_walk(void) {
         expect_refused(commit_raw(NULL, 0, &t));
     }
 
-    // endpoints: how many of each direction, in what order and with what descriptors in between
-    // is the caller's, as long as the interface announces the ones that follow
+    // endpoints: layout and bounds
     {
         tcfg_t t;
         cfg_open(&t); // no class descriptor
@@ -1926,19 +1849,6 @@ static void test_commit_walk(void) {
         cfg_endpoint(&t, 0x02, TUSB_XFER_INTERRUPT, 8, 1);
         cfg_close(&t);
         assert(commit_raw(NULL, 0, &t) == 1);
-        cfg_open(&t); // bNumEndpoints says two, there is one
-        cfg_interface(&t, 0, 0, 2, 0x03);
-        cfg_hid(&t, rd);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 1);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t); // bNumEndpoints says one, there are two
-        cfg_interface(&t, 0, 0, 1, 0x03);
-        cfg_hid(&t, rd);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 1);
-        cfg_endpoint(&t, 0x01, TUSB_XFER_INTERRUPT, 8, 1);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
         // an IN and an OUT endpoint are fine, with the same number
         cfg_open(&t);
         cfg_interface(&t, 0, 0, 2, 0x03);
@@ -1949,10 +1859,10 @@ static void test_commit_walk(void) {
         assert(commit_raw(NULL, 0, &t) == 1);
     }
 
-    // endpoint numbers and sizes (USB 2.0 9.6.6)
+    // endpoint number and packet-size bounds
     {
         tcfg_t t;
-        static const uint8_t bad_address[] = {0x80, 0x00, 0x90, 0xF1, 0x41, 0x71};
+        static const uint8_t bad_address[] = {0x80, 0x00};
         for (size_t i = 0; i < sizeof(bad_address); i++) {
             cfg_open(&t);
             cfg_interface(&t, 0, 0, 1, 0x03);
@@ -1983,38 +1893,8 @@ static void test_commit_walk(void) {
         cfg_close(&t);
         expect_refused(commit_raw(NULL, 0, &t));
 #endif
-        // the same address twice: in one interface, and in two
-        cfg_open(&t);
-        cfg_interface(&t, 0, 0, 2, 0x03);
-        cfg_hid(&t, rd);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 1);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 1);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        cfg_open(&t);
-        cfg_hid_interface(&t, 0, 1, rd);
-        cfg_hid_interface(&t, 1, 1, rd);
-        cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
-        // a bulk endpoint is the board's too (the sizes of USB 2.0 5.8.3: 8 to 64 at full speed);
-        // control, isochronous and a type with other bits set are not
-        cfg_open(&t);
-        cfg_interface(&t, 0, 0, 1, 0x03);
-        cfg_hid(&t, rd);
-        cfg_endpoint(&t, 0x81, TUSB_XFER_BULK, 8, 0);
-        cfg_close(&t);
-        assert(commit_raw(NULL, 0, &t) == 1);
-        static const uint8_t bad_type[] = {TUSB_XFER_CONTROL, TUSB_XFER_ISOCHRONOUS, 0x07};
-        for (size_t i = 0; i < sizeof(bad_type); i++) {
-            cfg_open(&t);
-            cfg_interface(&t, 0, 0, 1, 0x03);
-            cfg_hid(&t, rd);
-            cfg_endpoint(&t, 0x81, bad_type[i], 8, 1);
-            cfg_close(&t);
-            expect_refused(commit_raw(NULL, 0, &t));
-        }
-        // packet sizes: 1 to what the controller takes
-        static const uint16_t bad_size[] = {0, MIMUSB_MAX_ENDPOINT_BYTES + 1, 0x0800 | 8};
+        // packet sizes: 1 to MIMUSB_MAX_TRANSFER_BYTES
+        static const uint16_t bad_size[] = {0, MIMUSB_MAX_TRANSFER_BYTES + 1};
         for (size_t i = 0; i < sizeof(bad_size) / sizeof(bad_size[0]); i++) {
             cfg_open(&t);
             cfg_interface(&t, 0, 0, 1, 0x03);
@@ -2036,16 +1916,16 @@ static void test_commit_walk(void) {
                      255 > 16 && !TUD_OPT_HIGH_SPEED ? 255 : 16);
         cfg_close(&t);
         assert(commit_raw(NULL, 0, &t) == 1);
-        // bInterval 0 is no interval
+        // bInterval 0 is passed through to the target OS
         cfg_open(&t);
         cfg_interface(&t, 0, 0, 1, 0x03);
         cfg_hid(&t, rd);
         cfg_endpoint(&t, 0x81, TUSB_XFER_INTERRUPT, 8, 0);
         cfg_close(&t);
-        expect_refused(commit_raw(NULL, 0, &t));
+        assert(commit_raw(NULL, 0, &t) == 1);
     }
 
-    // a string is a complete descriptor of the length it announced, of type 3
+    // a partial string descriptor is refused at COMMIT
     {
         tcfg_t t;
         cfg_open(&t);
@@ -2053,23 +1933,13 @@ static void test_commit_walk(void) {
         cfg_close(&t);
         uint8_t d[18];
         make_device(d);
-        for (int mistake = 0; mistake < 3; mistake++) {
-            uint8_t s[6] = {6, 3, 'a', 0, 'b', 0};
-            assert(desc_reset() == 1);
-            assert(send_blob(MIMUSB_DESC_DEVICE, 0, 0, d, 18) == 1);
-            assert(send_blob(MIMUSB_DESC_CONFIGURATION, 0, 0, t.b, t.n) == 1);
-            stage_endpoints(&t);
-            if (mistake == 0)
-                s[0] = 8; // bLength is not the length
-            if (mistake == 1)
-                s[1] = 2;       // not a string descriptor
-            if (mistake == 2) { // only part of it
-                assert(send_blob_partial(MIMUSB_DESC_STRING, 1, 0x0409, s, 6, 4, 0) == 1);
-            } else {
-                assert(send_blob(MIMUSB_DESC_STRING, 1, 0x0409, s, 6) == 1);
-            }
-            expect_refused(commit_staged());
-        }
+        uint8_t s[6] = {6, 3, 'a', 0, 'b', 0};
+        assert(desc_reset() == 1);
+        assert(send_blob(MIMUSB_DESC_DEVICE, 0, 0, d, 18) == 1);
+        assert(send_blob(MIMUSB_DESC_CONFIGURATION, 0, 0, t.b, t.n) == 1);
+        stage_endpoints(&t);
+        assert(send_blob_partial(MIMUSB_DESC_STRING, 1, 0x0409, s, 6, 4, 0) == 1);
+        expect_refused(commit_staged());
     }
 }
 
@@ -2149,29 +2019,9 @@ static void test_bos(void) {
     assert(commit_bos(0x0210, empty, sizeof(empty), sizeof(empty)) == 1);
     assert(tud_descriptor_bos_cb() != NULL && tud_descriptor_bos_cb()[2] == 5);
 
-    // Refused at COMMIT: a bcdUSB below 0x0201, and each way the descriptor does not hold together.
-    expect_nak(commit_bos(0x0200, good, n, n), MIMUSB_NAK_DESCRIPTOR);
-    expect_nak(commit_bos(0x0110, good, n, n), MIMUSB_NAK_DESCRIPTOR);
+    // Incomplete BOS is refused at COMMIT; USB 3.2 spec anomalies are passed through.
+    assert(commit_bos(0x0200, good, n, n) == 1);
     expect_nak(commit_bos(0x0210, good, n, n - 1), MIMUSB_NAK_DESCRIPTOR); // only in part
-    uint8_t bad[64];
-    const struct {
-        size_t at;
-        uint8_t value;
-        const char* what;
-    } mistakes[] = {
-        {0, 4, "bLength of the header"},     {0, 6, "bLength of the header"},
-        {1, 0x0E, "type of the header"},     {1, 0x10, "type of the header"},
-        {2, 41, "wTotalLength longer"},      {2, 39, "wTotalLength shorter"},
-        {4, 1, "fewer capabilities"},        {4, 3, "more capabilities"},
-        {5, 2, "capability bLength below 3"}, {5, 8, "capability bLength skips the next"},
-        {6, 0x0F, "capability type"},        {12, 0, "capability bLength 0"},
-        {12, 29, "capability runs past the end"}, {13, 0x11, "capability type"},
-    };
-    for (size_t i = 0; i < sizeof(mistakes) / sizeof(mistakes[0]); i++) {
-        memcpy(bad, good, n);
-        bad[mistakes[i].at] = mistakes[i].value;
-        expect_nak(commit_bos(0x0210, bad, n, n), MIMUSB_NAK_DESCRIPTOR);
-    }
 
     // DESC_BEGIN of the kind BOS: index, language and flags are zero, the length is 1 to the
     // board's limit, and the same announcement again is acknowledged again.
@@ -2280,15 +2130,14 @@ static void test_errors(void) {
         assert(commit_staged() == 1);
     }
 
-    // A gap in the interface numbers is refused (the host library refuses it before the board
-    // sees it; the board refuses it too).
+    // Non-contiguous interface numbers are accepted by the board (bounds-checked only).
     {
         device_config(0, "");
         node_begin(0, 0, sizeof(k_desc_a), 1, 8, 0, "");
         node_data(0, 0, k_desc_a, sizeof(k_desc_a));
         node_begin(1, 2, sizeof(k_desc_b), 1, 8, 0, "");
         node_data(1, 0, k_desc_b, sizeof(k_desc_b));
-        expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
+        assert(commit() == 1);
     }
 
     // Endpoint frames: type 0x40 (endpoint 0) is refused, not queued.
@@ -2983,25 +2832,10 @@ static void test_ep_frames(void) {
     assert(g_nsent == 1 && g_sent[0].iface == 0);
 }
 
-// Nothing is filled in for the host: a zero where a value is required is refused at COMMIT.
+// Packet size 0 is refused by bounds checks; USB 2.0 spec values are passed through.
 static void test_nothing_is_filled_in(void) {
     reset_io();
-    g_bcd_usb = 0;
     device_config(0, "");
-    base_node();
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    g_bcd_usb = 0x0200;
-    g_bm_attributes = 0;
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    g_bm_attributes = 0x20; // bit 7 clear
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    g_bm_attributes = 0xA0;
-    g_config_value = 0;
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    g_config_value = 1;
-    node_begin(0, 0, sizeof(k_desc_a), 0, 8, 0, ""); // bInterval 0
-    node_data(0, 0, k_desc_a, sizeof(k_desc_a));
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
     node_begin(0, 0, sizeof(k_desc_a), 1, 0, 0, ""); // packet size 0
     node_data(0, 0, k_desc_a, sizeof(k_desc_a));
     expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
@@ -3010,30 +2844,15 @@ static void test_nothing_is_filled_in(void) {
 }
 
 #if TUD_OPT_HIGH_SPEED
-// A high-speed build: the rules of USB 2.0 that only a high-speed device has. The tests above
-// assume full-speed packet sizes, so this build runs these alone.
+// A high-speed build: transfer buffer bounds.
 static void test_high_speed(void) {
     assert(MIMUSB_MAX_ENDPOINT_BYTES == 1024);
-    // 9.6.1: the control endpoint of a high-speed device is 64 bytes, and only that.
     device_config(0, "");
-    base_node();
-    g_ep0_size = 8;
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    g_ep0_size = 32;
-    expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
     g_ep0_size = 64;
-    assert(commit() == 1);
-    // 9.6.6: bInterval of an interrupt endpoint is an exponent, 1 to 16.
-    static const uint8_t bad[] = {0, 17, 255};
-    for (size_t i = 0; i < sizeof(bad); i++) {
-        node_begin(0, 0, sizeof(k_desc_a), bad[i], 8, 0, "");
-        node_data(0, 0, k_desc_a, sizeof(k_desc_a));
-        expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
-    }
-    node_begin(0, 0, sizeof(k_desc_a), 16, 1024, 0, ""); // the largest interval and endpoint packet
+    node_begin(0, 0, sizeof(k_desc_a), 16, 1024, 0, "");
     node_data(0, 0, k_desc_a, sizeof(k_desc_a));
     assert(commit() == 1);
-    node_begin(0, 0, sizeof(k_desc_a), 16, 1025, 0, "");
+    node_begin(0, 0, sizeof(k_desc_a), 16, MIMUSB_MAX_TRANSFER_BYTES + 1, 0, "");
     node_data(0, 0, k_desc_a, sizeof(k_desc_a));
     expect_nak(commit(), MIMUSB_NAK_DESCRIPTOR);
 }
@@ -3837,60 +3656,16 @@ static void test_generic(void) {
         assert(EPSTATE(0x81).xfers == 1 && memcmp(EPSTATE(0x81).buffer, D, 4) == 0);
     }
 
-    // The walk: what the generic driver does not take is refused.
+    // The walk: bounds checks reject out-of-range endpoints; USB 2.0 spec anomalies pass through.
     {
         tcfg_t c;
-        const uint16_t rd[1] = {sizeof(k_desc_a)};
-        (void)rd;
-        // a bulk endpoint of a packet size no controller has
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 1, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 48, 0);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_nak(ep_config(0x81, 2, MIMUSB_EP_FULL_DROP_NEWEST), MIMUSB_NAK_STATE); // no walk
-        expect_refused(commit_staged());
-        // isochronous and control endpoints
-        for (uint8_t type = TUSB_XFER_CONTROL; type <= TUSB_XFER_ISOCHRONOUS; type = (uint8_t)(type + 1)) {
-            if (type == TUSB_XFER_BULK)
-                continue;
-            cfg_open(&c);
-            cfg_interface(&c, 0, 0, 1, 0xFF);
-            cfg_endpoint(&c, 0x81, type, 64, 1);
-            cfg_close(&c);
-            if (type == TUSB_XFER_INTERRUPT)
-                continue;
-            assert(stage_cfg(&c) == 1);
-            expect_refused(commit_staged());
-        }
-        // an interrupt endpoint of a generic interface needs its bInterval
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 1, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_INTERRUPT, 8, 0);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
-        // the same address twice, in one interface or two
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 2, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
         // an endpoint number the controller does not have
         cfg_open(&c);
         cfg_interface(&c, 0, 0, 1, 0xFF);
         cfg_endpoint(&c, (uint8_t)(0x80 | (MIMUSB_MAX_ENDPOINT_NUMBER + 1)), TUSB_XFER_BULK, 64, 0);
         cfg_close(&c);
         assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
-        // fewer endpoints than the interface announced
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 2, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 64, 0);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
+        expect_nak(ep_config(0x81, 2, MIMUSB_EP_FULL_DROP_NEWEST), MIMUSB_NAK_STATE); // no walk
         expect_refused(commit_staged());
         // an interface with no endpoint at all is a valid interface (USB 2.0 9.6.5)
         cfg_open(&c);
@@ -3911,19 +3686,7 @@ static void test_generic(void) {
         cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 64, 0);
         cfg_close(&c);
         assert(commit_raw(NULL, 0, &c) == 1);
-        // an association with nothing after it, with the wrong first interface, and around HID
-        cfg_open(&c);
-        cfg_association(&c, 0, 2, 0xFF);
-        cfg_interface(&c, 0, 0, 0, 0xFF);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
-        cfg_open(&c);
-        cfg_association(&c, 1, 1, 0xFF);
-        cfg_interface(&c, 0, 0, 0, 0xFF);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
+        // an association around HID
         cfg_open(&c);
         cfg_association(&c, 0, 2, 0xFF);
         cfg_interface(&c, 0, 0, 0, 0xFF);
@@ -4006,19 +3769,15 @@ static void test_generic(void) {
 }
 
 #if TUD_OPT_HIGH_SPEED
-// The packet sizes of USB 2.0 5.8.3 for a generic bulk endpoint at high speed: 512 only; and the
-// interrupt interval of 9.6.6 is an exponent, 1 to 16.
+// Generic endpoints at high speed: transfer buffer bounds.
 static void test_generic_hs(void) {
     tcfg_t c;
-    static const uint16_t sizes[] = {8, 64, 256, 513, 1024};
-    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 1, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, sizes[i], 0);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
-    }
+    cfg_open(&c);
+    cfg_interface(&c, 0, 0, 1, 0xFF);
+    cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, MIMUSB_MAX_TRANSFER_BYTES + 1, 0);
+    cfg_close(&c);
+    assert(stage_cfg(&c) == 1);
+    expect_refused(commit_staged());
     cfg_open(&c);
     cfg_interface(&c, 0, 0, 2, 0xFF);
     cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 512, 0);
@@ -4027,17 +3786,6 @@ static void test_generic_hs(void) {
     assert(stage_cfg(&c) == 1);
     assert(ep_config(0x81, 2, MIMUSB_EP_FULL_DROP_NEWEST) == 1);
     assert(commit_staged() == 1);
-    static const uint8_t bad[] = {0, 17};
-    for (size_t i = 0; i < sizeof(bad); i++) {
-        cfg_open(&c);
-        cfg_interface(&c, 0, 0, 1, 0xFF);
-        cfg_endpoint(&c, 0x81, TUSB_XFER_INTERRUPT, 8, bad[i]);
-        cfg_close(&c);
-        assert(stage_cfg(&c) == 1);
-        expect_refused(commit_staged());
-    }
-    // The refusals left the board off the bus (the harness detaches before each COMMIT): the
-    // configuration with the 512-byte endpoint goes on again.
     cfg_open(&c);
     cfg_interface(&c, 0, 0, 2, 0xFF);
     cfg_endpoint(&c, 0x81, TUSB_XFER_BULK, 512, 0);
