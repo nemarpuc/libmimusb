@@ -179,8 +179,9 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
                     "Endpoint number must be 1 to mimusb_board_limits.max_endpoint_number.",
                     static_cast<std::uint32_t>(lim.max_endpoint_number), number);
             const std::uint16_t pkt_size =
-                xfer == MIMUSB_TRANSFER_ISOCHRONOUS ? static_cast<std::uint16_t>(max_packet_size & 0x07FFU)
-                                                    : max_packet_size;
+                xfer == MIMUSB_TRANSFER_ISOCHRONOUS
+                    ? static_cast<std::uint16_t>(max_packet_size & 0x07FFU)
+                    : max_packet_size;
             if (xfer == MIMUSB_TRANSFER_ISOCHRONOUS) {
                 if ((lim.transfer_types & (1U << MIMUSB_TRANSFER_ISOCHRONOUS)) == 0U)
                     return refuse(error, MIMUSB_ERR_UNSUPPORTED, kConfig,
