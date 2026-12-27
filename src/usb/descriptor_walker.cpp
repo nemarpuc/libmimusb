@@ -92,8 +92,7 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
     // Raw descriptor bytes: check only what the board and library need for memory bounds and
     // endpoint discovery; leave USB 2.0 / USB 3.2 spec validation to the target OS.
     if (device == nullptr || device_length != 18U)
-        return refuse(error, MIMUSB_ERR_PARAM, kDevice,
-                      "The device descriptor is 18 bytes.", 0,
+        return refuse(error, MIMUSB_ERR_PARAM, kDevice, "The device descriptor is 18 bytes.", 0,
                       static_cast<std::uint32_t>(device_length));
     out->bcd_usb = le16(&device[2]);
 
@@ -174,9 +173,10 @@ mimusb_result walk_descriptors(const std::uint8_t* device, const std::size_t dev
             const std::uint16_t max_packet_size = le16(&c[pos + 4U]);
             const std::uint8_t interval = c[pos + 6U];
             if (number == 0U || number > lim.max_endpoint_number)
-                return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,
-                              "Endpoint number must be 1 to mimusb_board_limits.max_endpoint_number.",
-                              static_cast<std::uint32_t>(lim.max_endpoint_number), number);
+                return refuse(
+                    error, MIMUSB_ERR_OVERFLOW, kConfig,
+                    "Endpoint number must be 1 to mimusb_board_limits.max_endpoint_number.",
+                    static_cast<std::uint32_t>(lim.max_endpoint_number), number);
             const std::size_t max_pkt = std::max(lim.max_transfer_bytes, lim.max_endpoint_bytes);
             if (max_packet_size == 0U || max_packet_size > max_pkt)
                 return refuse(error, MIMUSB_ERR_OVERFLOW, kConfig,

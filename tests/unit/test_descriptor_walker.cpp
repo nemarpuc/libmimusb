@@ -139,10 +139,10 @@ void test_configuration_refused() {
     config_refused(9, 8, MIMUSB_ERR_PARAM, 9);   // bLength < 9
     config_refused(12, 1, MIMUSB_ERR_PARAM, 12); // alt != 0 with no setting 0 before it
     // Endpoint bounds.
-    config_refused(18, 6, MIMUSB_ERR_PARAM, 18);       // bLength < 7
-    config_refused(20, 0x80, MIMUSB_ERR_OVERFLOW, 7);  // EP number 0
-    config_refused(20, 0x88, MIMUSB_ERR_OVERFLOW, 7);  // EP number > max_endpoint_number
-    config_refused(22, 0, MIMUSB_ERR_OVERFLOW, 512);   // zero packet size
+    config_refused(18, 6, MIMUSB_ERR_PARAM, 18);      // bLength < 7
+    config_refused(20, 0x80, MIMUSB_ERR_OVERFLOW, 7); // EP number 0
+    config_refused(20, 0x88, MIMUSB_ERR_OVERFLOW, 7); // EP number > max_endpoint_number
+    config_refused(22, 0, MIMUSB_ERR_OVERFLOW, 512);  // zero packet size
     // USB 2.0 spec anomalies in raw bytes are passed through to the target OS.
     {
         Bytes c = config_bytes();
