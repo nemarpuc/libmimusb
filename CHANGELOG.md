@@ -6,6 +6,21 @@ change of the minor number may change the API, the ABI or the wire protocol.
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-28
+
+**Not hardware-verified as `tests/hw/README.md` defines it.** The C API, its ABI, and the wire protocol remain compatible with 0.7.6. Exercised on an RP2040 board looped back to a Linux host at 7,812,500 baud (`hw_keyboard_latency`: median 680 µs, 0 link errors), in addition to the unit, scripted, firmware core, all five TinyUSB simulated-board variants, and Python/C#/Rust binding suites.
+
+### Fixed
+
+- Firmware `control.c`: guard `begin_verdict` against a superseding `SETUP` or bus reset while sending `CONTROL_DATA`, clear `g_reply.full` before re-enabling USB interrupts in `settle` with atomic `g_expect`/`g_reply.full` accesses for dual-core targets, re-check `g_answer.serving` inside the swap critical section of `mimusb_control_apply`, and clear `g_answer.serving` if `tud_control_xfer` fails for `ANS_RULE`.
+- Firmware `usb_descriptors.c` and host `descriptor_walker.cpp`: check `cfg[0] <= len`, reject isochronous endpoints on boards without isochronous support, enforce `max_endpoint_bytes` on non-isochronous endpoints and 11-bit `wMaxPacketSize` on isochronous endpoints, cap the language list in `tud_descriptor_string_cb` to prevent an out-of-bounds write when 128 languages are staged, and avoid updating `g_alt` when `SET_INTERFACE` fails in `generic.c`.
+- Host API: replace raw `EndpointRuntime*` wait references with device-owned `in_ep_counters[16]` and value `EndpointSnapshot` copies to eliminate shared-endpoint and raw-bytes use-after-free while keeping shared-endpoint policies in sync; stop the background rule updater before switching back to `MIMUSB_BOOT_BAUD` in `mimusb_device_close`.
+- Bindings and Windows serial: remove `Copy`/`Clone` from Rust `*NodeRef` types so safe code cannot leak a handle past its `Board` lifetime, fix `mimusb_spec_descriptor` FFI pointer type (`*mut *const u8`), fix C# `DeviceConfigOwner.Dispose` double-free, and serialize Win32 `SetCommTimeouts` while clamping `stall_ms == 0` and mapping disconnect errors to `IoStatus::closed`.
+
+### Changed
+
+- Added Prolific PL2303 (`067b:23a3`) and RP2350 (`2e8a:000f`) entries to `udev/51-mimusb.rules` and recorded the 1.0.0 publishing and `SOVERSION` checklist in `docs/RELEASES.md`.
+
 ## [0.7.6] - 2026-12-27
 
 **Not hardware-verified as `tests/hw/README.md` defines it.** The C API, its ABI, and the wire protocol remain compatible with 0.7.5 (a 0.7.5 board still works, though relaxing firmware-side raw descriptor checks requires flashing 0.7.6 firmware). The relaxed raw descriptor path, optional `target.linux_hid`, and nullable target labels were exercised on an RP2040 board looped back to a Linux host at 7,812,500 baud (non-contiguous interfaces, `bInterval=0`, non-standard Bulk packet sizes, BOS with `bcdUSB=0x0200`, jumping alternate settings, raw CDC-ACM, raw UVC Bulk, and multi-interface HID), in addition to the unit and simulated-board test suites.
