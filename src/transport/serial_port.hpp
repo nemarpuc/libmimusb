@@ -6,6 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#ifdef _WIN32
+#include <mutex>
+#endif
 #include <string>
 #include <vector>
 
@@ -58,9 +61,10 @@ class SerialPort final {
   private:
     std::intptr_t handle_;
 #ifdef _WIN32
-    // Windows keeps one event per direction for overlapped I/O.
+    // Windows keeps one event per direction for overlapped I/O and serializes SetCommTimeouts.
     void* read_event_;
     void* write_event_;
+    std::mutex timeout_mutex_;
     std::uint32_t current_read_timeout_ = 50;
     std::uint32_t current_write_stall_ = 500;
 #endif

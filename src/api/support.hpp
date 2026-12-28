@@ -101,16 +101,26 @@ bool free_node_id(mimusb_device* device, std::uint16_t* node_id);
 void publish_node(mimusb_device* device, mimusb_node* node);
 void unpublish_node(mimusb_device* device, const mimusb_node* node);
 
+// Snapshot of an IN endpoint's immutable write parameters, copied by value under lock before
+// endpoint_write so concurrent Node close or descriptor replacement cannot cause a UAF.
+struct EndpointSnapshot {
+    std::uint16_t max_packet_size{};
+    bool isochronous{};
+    mimusb_endpoint_policy policy{};
+};
+
 // The depth of the queue of a HID interface's IN endpoint: the least any live Node on it set.
 std::uint8_t shared_depth(const std::vector<mimusb_node*>& nodes, std::uint8_t address);
-// The runtime (count of transfers the board has not finished) of the IN endpoint `address` a Node
-// writes to; null when the Node has no such endpoint.
-EndpointRuntime* write_runtime(mimusb_node* node, std::uint8_t address);
+// Copies the write snapshot of IN endpoint `address` of `node` (using shared_depth when shared).
+// Returns false when the Node has no such IN endpoint.
+bool write_snapshot(mimusb_node* node, std::uint8_t address, EndpointSnapshot* out);
 // The frames of one transfer to an IN endpoint, waiting for room when the policy is WAIT. The
 // caller has checked the link. Shared by mimusb_node_endpoint_write and the profile Nodes.
-mimusb_result endpoint_write(mimusb_device* device, std::uint16_t node_id, EndpointRuntime* ep,
+mimusb_result endpoint_write(mimusb_device* device, std::uint16_t node_id, EndpointSnapshot ep,
                              std::uint8_t address, const std::uint8_t* data, std::size_t length,
                              std::uint32_t timeout_ms);
+// Zeroes the wait count and bumps the epoch of IN endpoint `address`, waking writers.
+void reset_endpoint_counter(mimusb_device* device, std::uint8_t address);
 
 // What the board takes, as the composer and the descriptor checks want it.
 usb::ComposerLimits composer_limits(const mimusb_device* device);

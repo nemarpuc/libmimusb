@@ -427,6 +427,7 @@ mimusb_result MIMUSB_CALL mimusb_device_close(mimusb_device* device,
             retained = command_error(sent, "device.close", "The board did not go off the bus.",
                                      MIMUSB_T_COMMIT);
     }
+    mimusb::detail::stop_rule_updater(device); // stop before changing baud rate
     // The next program to open the board, or a search, finds it at once on the boot rate.
     if (!device->link.failed() && device->info.baud_rate != MIMUSB_BOOT_BAUD) {
         const std::uint8_t boot[4] = {static_cast<std::uint8_t>(MIMUSB_BOOT_BAUD & 0xFFU),
@@ -440,7 +441,6 @@ mimusb_result MIMUSB_CALL mimusb_device_close(mimusb_device* device,
                   "The serial link was gone, so the board could not be reset.");
         retained = MIMUSB_ERR_NO_DEVICE;
     }
-    mimusb::detail::stop_rule_updater(device); // it sends on the link
     device->link.drain();
     device->link.close();
     for (mimusb_node*& node : device->slots) {

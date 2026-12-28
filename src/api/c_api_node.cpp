@@ -395,6 +395,8 @@ mimusb_result MIMUSB_CALL mimusb_node_close(mimusb_node* node,
     const mimusb_result neutral = mimusb::detail::before_close(node, drain_timeout_ms);
     const mimusb_error_detail neutral_detail = *mimusb_last_error();
     mimusb::detail::unpublish_node(device, node);
+    for (const mimusb::detail::EndpointRuntime& ep : node->in_endpoints)
+        mimusb::detail::reset_endpoint_counter(device, ep.address);
     device->dirty = true;
     mimusb_result committed = MIMUSB_OK;
     if (!device->batch_open && !node->staged_only)

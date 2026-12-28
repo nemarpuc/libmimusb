@@ -364,7 +364,7 @@ CONTROL_FAST static bool note_room(void) {
 CONTROL_FAST static void drop_held(void) {
     g_hold.state = HOLD_IDLE;
     g_dhold.state = DHOLD_IDLE;
-    g_expect = 0;
+    __atomic_store_n(&g_expect, 0, __ATOMIC_RELEASE);
     g_answer.armed = false;
     g_answer.serving = NONE;
     g_suppress_stall = false;
@@ -493,8 +493,8 @@ CONTROL_FAST void __wrap_dcd_event_handler(dcd_event_t const* event, bool in_isr
         g_hold.timeout_ms = q->timeout_ms;
         g_hold.after = q->after;
         g_hold.deadline_ms = hal_millis() + q->timeout_ms;
-        g_reply.full = 0;
-        g_expect = token;
+        __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_expect, token, __ATOMIC_RELEASE);
         __atomic_store_n(&g_hold.state, HOLD_HELD, __ATOMIC_RELEASE);
         return;
     case MIMUSB_RULE_ANSWER:
@@ -517,8 +517,8 @@ CONTROL_FAST void __wrap_dcd_event_handler(dcd_event_t const* event, bool in_isr
 uint8_t mimusb_control_reply(const uint8_t* p, uint16_t len) {
     if (len < 2 || p[1] > MIMUSB_REPLY_DROP) return MIMUSB_NAK_PARAM;
     if (len - 2u > MIMUSB_CONTROL_DATA_MAX) return MIMUSB_NAK_OVERFLOW;
-    if (p[0] == 0 || p[0] != g_expect) return MIMUSB_NAK_STATE;
-    if (g_reply.full) return MIMUSB_NAK_BUSY;
+    if (p[0] == 0 || p[0] != __atomic_load_n(&g_expect, __ATOMIC_ACQUIRE)) return MIMUSB_NAK_STATE;
+    if (__atomic_load_n(&g_reply.full, __ATOMIC_ACQUIRE)) return MIMUSB_NAK_BUSY;
     g_reply.token = p[0];
     g_reply.action = p[1];
     g_reply.length = (uint16_t)(len - 2);
@@ -531,18 +531,21 @@ uint8_t mimusb_control_reply(const uint8_t* p, uint16_t len) {
 // Gives the held transfer, if it is still the one with this token, to TinyUSB: as it came when
 // the action is LEAVE, and otherwise retyped as a vendor request that tud_vendor_control_xfer_cb
 // answers.
-static void settle(uint8_t token, uint8_t action, const uint8_t* data, uint16_t length) {
+static void settle(uint8_t token, uint8_t action, const uint8_t* data, uint16_t length,
+                   bool clear_reply) {
     dcd_event_t event;
     dcd_int_disable(RHPORT);
     if (g_hold.state != HOLD_HELD || g_hold.token != token) {
+        if (clear_reply) __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
         dcd_int_enable(RHPORT);
         return;
     }
     event = g_hold.event;
     if (action == BY_RULE) action = g_hold.after;
     g_hold.state = HOLD_IDLE;
-    g_expect = 0;
+    __atomic_store_n(&g_expect, 0, __ATOMIC_RELEASE);
     if (action == MIMUSB_REPLY_DROP) {
+        if (clear_reply) __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
         g_suppress_stall = true;
         hal_control_silent_drop();
         dcd_int_enable(RHPORT);
@@ -564,6 +567,7 @@ static void settle(uint8_t token, uint8_t action, const uint8_t* data, uint16_t 
         g_answer.active = false;
         g_answer.armed = true;
     }
+    if (clear_reply) __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
     dcd_int_enable(RHPORT);
     __real_dcd_event_handler(&event, false);
 }
@@ -590,10 +594,12 @@ void mimusb_control_poll(void) {
     if (__atomic_load_n(&g_hold.state, __ATOMIC_ACQUIRE) != HOLD_HELD) return;
     const uint8_t token = g_hold.token;
     if (__atomic_load_n(&g_reply.full, __ATOMIC_ACQUIRE)) {
-        if (g_reply.token == token) settle(token, g_reply.action, g_reply.data, g_reply.length);
-        g_reply.full = 0;
+        if (g_reply.token == token)
+            settle(token, g_reply.action, g_reply.data, g_reply.length, true);
+        else
+            __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
     } else if ((int32_t)(hal_millis() - g_hold.deadline_ms) >= 0) {
-        settle(token, BY_RULE, NULL, 0);
+        settle(token, BY_RULE, NULL, 0, false);
     }
 }
 
@@ -634,6 +640,10 @@ uint8_t mimusb_control_apply(bool report_all, uint16_t count, bool committed) {
     build_sent_lists(s);
 
     dcd_int_disable(RHPORT);
+    if (!committed && g_answer.serving != NONE) {
+        dcd_int_enable(RHPORT);
+        return MIMUSB_NAK_BUSY;
+    }
     // A transfer held under the old rules goes to TinyUSB as if it had not matched. A COMMIT also
     // drops what is being answered: the target is about to see another device.
     const bool had_hold = g_hold.state == HOLD_HELD;
@@ -729,15 +739,23 @@ void mimusb_control_sent_rules(uint8_t number, const uint8_t* data, uint16_t len
 // true: the stack goes on to the status stage, and mimusb_control_hold_status keeps it until the
 // verdict is in (mimusb_control_poll).
 static bool begin_verdict(void) {
-    g_reply.full = 0;
-    g_expect = g_answer.token;
-    g_answer.buf[0] = g_answer.token;
+    const uint8_t token = g_answer.token;
+    const uint16_t length = g_answer.length;
+    const uint32_t timeout_ms = g_answer.timeout_ms;
+    const uint8_t timeout_action = g_answer.timeout_action;
+    __atomic_store_n(&g_reply.full, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_expect, token, __ATOMIC_RELEASE);
+    g_answer.buf[0] = token;
     flush_notes(); // the setup first, so the host knows what the data belongs to
-    mimusb_send_event(MIMUSB_EV_CONTROL_DATA, g_answer.buf, (uint16_t)(1 + g_answer.length));
+    mimusb_send_event(MIMUSB_EV_CONTROL_DATA, g_answer.buf, (uint16_t)(1 + length));
     dcd_int_disable(RHPORT);
-    g_dhold.token = g_answer.token;
-    g_dhold.after = g_answer.timeout_action;
-    g_dhold.deadline_ms = hal_millis() + g_answer.timeout_ms;
+    if (!g_answer.active || g_answer.token != token) {
+        dcd_int_enable(RHPORT);
+        return false; // superseded by a new SETUP or bus reset while sending the event
+    }
+    g_dhold.token = token;
+    g_dhold.after = timeout_action;
+    g_dhold.deadline_ms = hal_millis() + timeout_ms;
     g_dhold.state = DHOLD_WAIT;
     dcd_int_enable(RHPORT);
     return true;
@@ -764,7 +782,7 @@ static void settle_data(uint8_t action) {
         return;
     }
     g_dhold.state = DHOLD_IDLE;
-    g_expect = 0;
+    __atomic_store_n(&g_expect, 0, __ATOMIC_RELEASE);
     if (action == MIMUSB_REPLY_DROP) {
         g_suppress_stall = true;
         hal_control_silent_drop();
@@ -809,7 +827,13 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_requ
             // The bytes are read from the answer memory by the stack until the data stage is done;
             // `serving` keeps RULE_DATA and RULES_APPLY away from them meanwhile. The stack cuts
             // what it sends to wLength (usbd_control.c, tud_control_xfer).
-            return tud_control_xfer(rhport, request, (void*)(uintptr_t)g_answer.src, g_answer.length);
+            const bool ok =
+                tud_control_xfer(rhport, request, (void*)(uintptr_t)g_answer.src, g_answer.length);
+            if (!ok) {
+                g_answer.serving = NONE;
+                g_answer.active = false;
+            }
+            return ok;
         }
         if (g_answer.action == ANS_LAST) {
             // The last transfer on the endpoint, copied now, in the context that writes it: the

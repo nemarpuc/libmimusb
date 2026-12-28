@@ -159,10 +159,15 @@ IoStatus SerialPort::write_all(const std::uint8_t* data, std::size_t length, std
     if (!is_open())
         return IoStatus::closed;
     HANDLE h = reinterpret_cast<HANDLE>(handle_);
-    if (stall_ms != current_write_stall_) {
-        if (!set_read_timeout(h, current_read_timeout_, stall_ms))
-            return IoStatus::error;
-        current_write_stall_ = stall_ms;
+    // Win32 interprets WriteTotalTimeoutConstant == 0 as infinite timeout; clamp to 1 ms.
+    const std::uint32_t effective_stall = stall_ms == 0U ? 1U : stall_ms;
+    {
+        std::lock_guard<std::mutex> lock(timeout_mutex_);
+        if (effective_stall != current_write_stall_) {
+            if (!set_read_timeout(h, current_read_timeout_, effective_stall))
+                return IoStatus::error;
+            current_write_stall_ = effective_stall;
+        }
     }
     std::size_t done = 0;
     while (done < length) {
@@ -176,12 +181,19 @@ IoStatus SerialPort::write_all(const std::uint8_t* data, std::size_t length, std
             if (err != ERROR_IO_PENDING) {
                 if (os_error != nullptr)
                     *os_error = static_cast<std::int32_t>(err);
+                if (err == ERROR_GEN_FAILURE || err == ERROR_BAD_COMMAND ||
+                    err == ERROR_OPERATION_ABORTED || err == ERROR_ACCESS_DENIED)
+                    return IoStatus::closed;
                 return IoStatus::error;
             }
             // The comm write timeout set at open bounds this wait.
             if (!GetOverlappedResult(h, &ov, &n, TRUE)) {
+                DWORD gerr = GetLastError();
                 if (os_error != nullptr)
-                    *os_error = static_cast<std::int32_t>(GetLastError());
+                    *os_error = static_cast<std::int32_t>(gerr);
+                if (gerr == ERROR_GEN_FAILURE || gerr == ERROR_BAD_COMMAND ||
+                    gerr == ERROR_OPERATION_ABORTED || gerr == ERROR_ACCESS_DENIED)
+                    return IoStatus::closed;
                 return IoStatus::error;
             }
         }
@@ -198,10 +210,13 @@ long SerialPort::read(std::uint8_t* buffer, std::size_t capacity,
     if (!is_open())
         return -1;
     HANDLE h = reinterpret_cast<HANDLE>(handle_);
-    if (timeout_ms != current_read_timeout_) {
-        if (!set_read_timeout(h, timeout_ms, current_write_stall_))
-            return -1;
-        current_read_timeout_ = timeout_ms;
+    {
+        std::lock_guard<std::mutex> lock(timeout_mutex_);
+        if (timeout_ms != current_read_timeout_) {
+            if (!set_read_timeout(h, timeout_ms, current_write_stall_))
+                return -1;
+            current_read_timeout_ = timeout_ms;
+        }
     }
     OVERLAPPED ov;
     std::memset(&ov, 0, sizeof(ov));

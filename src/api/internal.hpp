@@ -13,6 +13,7 @@
 #include "usb/board_rule.hpp"
 #include "usb/descriptor_composer.hpp"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -94,16 +95,20 @@ struct GenericInterface {
     }
 };
 
-// What the library knows of an IN endpoint of a Node while it is open. The counters are
-// guarded by the Device's endpoint_mutex. Nodes that share an endpoint (HID Nodes on one interface)
-// each have an entry, but the one of the first live Node on that address is the one that counts.
+// Device-owned counter for each IN endpoint (indexed by address & 0x0F). Lives for the entire
+// lifetime of mimusb_device so endpoint_write never dereferences a Node or ByteDevice vector
+// entry after releasing locks. Guarded by device->endpoint_mutex.
+struct DeviceEndpointCounter {
+    std::uint32_t outstanding{}; // frames written minus frames the board reported finished
+    std::uint64_t epoch{};       // counts resets of `outstanding`, which wake writers
+};
+
+// What the library knows of an IN endpoint of a Node while it is open.
 struct EndpointRuntime {
     std::uint8_t address{};
     std::uint16_t max_packet_size{}; // an isochronous endpoint: the largest of its settings
     bool isochronous{}; // a transfer is one packet (USB 2.0 5.6): at most max_packet_size
     mimusb_endpoint_policy policy{};
-    std::uint32_t outstanding{}; // frames written minus frames the board reported finished
-    std::uint64_t epoch{};       // counts the resets of `outstanding`, which wake writers
 };
 
 } // namespace mimusb::detail
@@ -166,10 +171,11 @@ struct mimusb_device {
     // Raw strings (mimusb_device_set_string), by (index, language), as UTF-16 code units.
     std::map<std::pair<std::uint8_t, std::uint16_t>, std::u16string> raw_strings;
 
-    // The wait policy's counts (EndpointRuntime) and the writers that wait on them. A writer holds
+    // The wait policy's counts (in_ep_counters) and the writers that wait on them. A writer holds
     // the mutex only to look at a count, never while it waits for the board or writes.
     std::mutex endpoint_mutex;
     std::condition_variable endpoint_cv;
+    std::array<mimusb::detail::DeviceEndpointCounter, 16> in_ep_counters{};
 
     // The control rules: what the board's table holds (the Nodes' own rules in node order, those
     // the classes write, then the Device's), and what the library needs of it. Guarded by
